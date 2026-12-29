@@ -1,0 +1,12 @@
+﻿joint,id,samples,max_abs_error_deg,rms_error_deg,return_error_deg,max_speed_deg_s,target_min_deg,target_max_deg
+right_elbow_roll_joint,22,840,4.9079,2.7201,-0.06303,19.715,-15.0,15.0
+left_elbow_roll_joint,21,840,4.9279,2.7201,-0.043,19.788,-15.0,15.0
+right_shoulder_pitch_joint,6,840,3.6441,1.6738,-0.79387,11.894,12.054,28.054
+left_shoulder_pitch_joint,5,840,3.6013,1.6543,-0.75019,11.839,12.054,28.054
+right_shoulder_roll_joint,10,840,3.2443,1.7185,1.45003,7.24,-14.167,-4.167
+left_shoulder_roll_joint,9,840,3.2359,1.7261,-1.4685,7.159,4.167,14.167
+right_shoulder_yaw_joint,14,840,2.9469,1.4742,0.27878,10.376,-8.0,8.0
+left_shoulder_yaw_joint,13,840,2.8374,1.4695,-0.3102,10.769,-8.0,8.0
+right_elbow_pitch_joint,18,840,4.5053,2.1004,1.10113,16.933,39.847,59.847
+left_elbow_pitch_joint,17,840,4.4865,2.0904,1.08258,16.872,39.847,59.847
+torso_joint,2,840,0.2807,0.1499,-2e-05,12.641,-8.0,8.0

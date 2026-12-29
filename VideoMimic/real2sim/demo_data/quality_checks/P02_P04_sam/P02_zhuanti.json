@@ -1,0 +1,15 @@
+{
+  "name": "P02_zhuanti",
+  "frames": 1280,
+  "ids": {
+    "1": 1280
+  },
+  "meta_counts": {
+    "1": 1280
+  },
+  "bad": [],
+  "minimum_pixels": 290326,
+  "max_pixels": 347545,
+  "min_iou": 0.9332838526154169,
+  "min_iou_frame": 29
+}

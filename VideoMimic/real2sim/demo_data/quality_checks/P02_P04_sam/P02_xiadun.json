@@ -1,0 +1,15 @@
+{
+  "name": "P02_xiadun",
+  "frames": 1431,
+  "ids": {
+    "1": 1431
+  },
+  "meta_counts": {
+    "1": 1431
+  },
+  "bad": [],
+  "minimum_pixels": 160417,
+  "max_pixels": 348542,
+  "min_iou": 0.9103793863805513,
+  "min_iou_frame": 583
+}

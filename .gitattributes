@@ -1,0 +1,1 @@
+VideoMimic/real2sim/demo_data/videos/**/*.mp4 filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,123 @@
+[
+  {
+    "joint": "right_elbow_roll_joint",
+    "id": "22",
+    "samples": 840,
+    "max_abs_error_deg": 4.9079,
+    "rms_error_deg": 2.7201,
+    "return_error_deg": -0.06303,
+    "max_speed_deg_s": 19.715,
+    "target_min_deg": -15.0,
+    "target_max_deg": 15.0
+  },
+  {
+    "joint": "left_elbow_roll_joint",
+    "id": "21",
+    "samples": 840,
+    "max_abs_error_deg": 4.9279,
+    "rms_error_deg": 2.7201,
+    "return_error_deg": -0.043,
+    "max_speed_deg_s": 19.788,
+    "target_min_deg": -15.0,
+    "target_max_deg": 15.0
+  },
+  {
+    "joint": "right_shoulder_pitch_joint",
+    "id": "6",
+    "samples": 840,
+    "max_abs_error_deg": 3.6441,
+    "rms_error_deg": 1.6738,
+    "return_error_deg": -0.79387,
+    "max_speed_deg_s": 11.894,
+    "target_min_deg": 12.054,
+    "target_max_deg": 28.054
+  },
+  {
+    "joint": "left_shoulder_pitch_joint",
+    "id": "5",
+    "samples": 840,
+    "max_abs_error_deg": 3.6013,
+    "rms_error_deg": 1.6543,
+    "return_error_deg": -0.75019,
+    "max_speed_deg_s": 11.839,
+    "target_min_deg": 12.054,
+    "target_max_deg": 28.054
+  },
+  {
+    "joint": "right_shoulder_roll_joint",
+    "id": "10",
+    "samples": 840,
+    "max_abs_error_deg": 3.2443,
+    "rms_error_deg": 1.7185,
+    "return_error_deg": 1.45003,
+    "max_speed_deg_s": 7.24,
+    "target_min_deg": -14.167,
+    "target_max_deg": -4.167
+  },
+  {
+    "joint": "left_shoulder_roll_joint",
+    "id": "9",
+    "samples": 840,
+    "max_abs_error_deg": 3.2359,
+    "rms_error_deg": 1.7261,
+    "return_error_deg": -1.4685,
+    "max_speed_deg_s": 7.159,
+    "target_min_deg": 4.167,
+    "target_max_deg": 14.167
+  },
+  {
+    "joint": "right_shoulder_yaw_joint",
+    "id": "14",
+    "samples": 840,
+    "max_abs_error_deg": 2.9469,
+    "rms_error_deg": 1.4742,
+    "return_error_deg": 0.27878,
+    "max_speed_deg_s": 10.376,
+    "target_min_deg": -8.0,
+    "target_max_deg": 8.0
+  },
+  {
+    "joint": "left_shoulder_yaw_joint",
+    "id": "13",
+    "samples": 840,
+    "max_abs_error_deg": 2.8374,
+    "rms_error_deg": 1.4695,
+    "return_error_deg": -0.3102,
+    "max_speed_deg_s": 10.769,
+    "target_min_deg": -8.0,
+    "target_max_deg": 8.0
+  },
+  {
+    "joint": "right_elbow_pitch_joint",
+    "id": "18",
+    "samples": 840,
+    "max_abs_error_deg": 4.5053,
+    "rms_error_deg": 2.1004,
+    "return_error_deg": 1.10113,
+    "max_speed_deg_s": 16.933,
+    "target_min_deg": 39.847,
+    "target_max_deg": 59.847
+  },
+  {
+    "joint": "left_elbow_pitch_joint",
+    "id": "17",
+    "samples": 840,
+    "max_abs_error_deg": 4.4865,
+    "rms_error_deg": 2.0904,
+    "return_error_deg": 1.08258,
+    "max_speed_deg_s": 16.872,
+    "target_min_deg": 39.847,
+    "target_max_deg": 59.847
+  },
+  {
+    "joint": "torso_joint",
+    "id": "2",
+    "samples": 840,
+    "max_abs_error_deg": 0.2807,
+    "rms_error_deg": 0.1499,
+    "return_error_deg": -2e-05,
+    "max_speed_deg_s": 12.641,
+    "target_min_deg": -8.0,
+    "target_max_deg": 8.0
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "name": "hello",
+  "frames": 1906,
+  "ids": {
+    "1": 1906
+  },
+  "meta_counts": {
+    "1": 1906
+  },
+  "bad": [],
+  "minimum_pixels": 475238,
+  "max_pixels": 527321,
+  "min_iou": 0.9384839617077265,
+  "min_iou_frame": 51
+}

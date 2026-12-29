@@ -1,0 +1,15 @@
+{
+  "name": "P04_tabu",
+  "frames": 560,
+  "ids": {
+    "1": 560
+  },
+  "meta_counts": {
+    "1": 560
+  },
+  "bad": [],
+  "minimum_pixels": 294473,
+  "max_pixels": 410694,
+  "min_iou": 0.9483591687173316,
+  "min_iou_frame": 336
+}

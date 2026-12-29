@@ -1,0 +1,15 @@
+{
+  "name": "P04_hello",
+  "frames": 726,
+  "ids": {
+    "1": 726
+  },
+  "meta_counts": {
+    "1": 726
+  },
+  "bad": [],
+  "minimum_pixels": 340203,
+  "max_pixels": 371985,
+  "min_iou": 0.9498815027778857,
+  "min_iou_frame": 10
+}

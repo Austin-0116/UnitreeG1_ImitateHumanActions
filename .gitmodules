@@ -1,0 +1,18 @@
+[submodule "VideoMimic/real2sim/third_party/GeoCalib"]
+	path = VideoMimic/real2sim/third_party/GeoCalib
+	url = https://github.com/hongsukchoi/GeoCalib.git
+[submodule "VideoMimic/real2sim/third_party/Grounded-SAM-2"]
+	path = VideoMimic/real2sim/third_party/Grounded-SAM-2
+	url = https://github.com/hongsukchoi/Grounded-SAM-2.git
+[submodule "VideoMimic/real2sim/third_party/NKSR"]
+	path = VideoMimic/real2sim/third_party/NKSR
+	url = https://github.com/nv-tlabs/NKSR.git
+[submodule "VideoMimic/real2sim/third_party/bstro"]
+	path = VideoMimic/real2sim/third_party/bstro
+	url = https://github.com/hongsukchoi/bstro.git
+[submodule "VideoMimic/real2sim/third_party/megasam-package"]
+	path = VideoMimic/real2sim/third_party/megasam-package
+	url = https://github.com/Junyi42/megasam-package.git
+[submodule "VideoMimic/real2sim/third_party/xtcocoapi"]
+	path = VideoMimic/real2sim/third_party/xtcocoapi
+	url = https://github.com/jin-s13/xtcocoapi.git

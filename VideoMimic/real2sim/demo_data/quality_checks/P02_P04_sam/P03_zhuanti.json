@@ -1,0 +1,15 @@
+{
+  "name": "P03_zhuanti",
+  "frames": 1752,
+  "ids": {
+    "1": 1752
+  },
+  "meta_counts": {
+    "1": 1752
+  },
+  "bad": [],
+  "minimum_pixels": 306727,
+  "max_pixels": 375888,
+  "min_iou": 0.9506391447605762,
+  "min_iou_frame": 1136
+}

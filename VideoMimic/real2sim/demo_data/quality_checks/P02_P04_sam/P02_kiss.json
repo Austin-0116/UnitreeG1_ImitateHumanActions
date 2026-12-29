@@ -1,0 +1,15 @@
+{
+  "name": "P02_kiss",
+  "frames": 848,
+  "ids": {
+    "1": 848
+  },
+  "meta_counts": {
+    "1": 848
+  },
+  "bad": [],
+  "minimum_pixels": 309697,
+  "max_pixels": 379170,
+  "min_iou": 0.9287670642023765,
+  "min_iou_frame": 761
+}

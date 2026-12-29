@@ -1,0 +1,15 @@
+{
+  "name": "P03_hello",
+  "frames": 758,
+  "ids": {
+    "1": 758
+  },
+  "meta_counts": {
+    "1": 758
+  },
+  "bad": [],
+  "minimum_pixels": 340438,
+  "max_pixels": 373539,
+  "min_iou": 0.9408427940609282,
+  "min_iou_frame": 310
+}

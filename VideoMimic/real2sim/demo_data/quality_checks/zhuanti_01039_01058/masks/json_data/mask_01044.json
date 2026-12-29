@@ -1,0 +1,1 @@
+{"mask_name": "mask_01044.npy", "mask_height": 1920, "mask_width": 1080, "promote_type": "mask", "labels": {"1": {"instance_id": 1, "class_name": "person", "x1": 299, "y1": 246, "x2": 801, "y2": 1768, "logit": 0.0, "score": 0.9882345199584961}}, "area_ranking": [1], "areas": {"1": 764044}}

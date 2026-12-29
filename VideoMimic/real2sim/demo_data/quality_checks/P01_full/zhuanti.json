@@ -1,0 +1,15 @@
+{
+  "name": "zhuanti",
+  "frames": 1310,
+  "ids": {
+    "1": 1310
+  },
+  "meta_counts": {
+    "1": 1310
+  },
+  "bad": [],
+  "minimum_pixels": 385143,
+  "max_pixels": 493893,
+  "min_iou": 0.9170241759419794,
+  "min_iou_frame": 90
+}

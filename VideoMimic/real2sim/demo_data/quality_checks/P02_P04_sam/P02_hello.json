@@ -1,0 +1,15 @@
+{
+  "name": "P02_hello",
+  "frames": 1122,
+  "ids": {
+    "1": 1122
+  },
+  "meta_counts": {
+    "1": 1122
+  },
+  "bad": [],
+  "minimum_pixels": 316217,
+  "max_pixels": 343664,
+  "min_iou": 0.9760362770983058,
+  "min_iou_frame": 144
+}

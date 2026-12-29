@@ -1,0 +1,1559 @@
+{
+  "utc": "2026-12-25T09:42:20.671583+00:00",
+  "usd": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Robots/Unitree/G1/g1.usd",
+  "device": "cuda:0",
+  "steps": 120,
+  "fixed_base": true,
+  "dt_s": 0.008333333333333333,
+  "joints": [
+    {
+      "id": 0,
+      "name": "left_hip_pitch_joint",
+      "parent": "pelvis",
+      "child": "left_hip_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999998153156,
+        -1.9218963248111504e-05,
+        -1.888726193427992e-11
+      ],
+      "xyz": [
+        -0.06445199995307797,
+        -1.2387071387432404e-06,
+        0.6472999975073085
+      ],
+      "default_joint_pos": -0.10000000149011612,
+      "joint_pos": -0.30292344093322754,
+      "joint_vel": 0.04537653550505638,
+      "joint_pos_limits": [
+        -2.5306997299194336,
+        2.8797998428344727
+      ],
+      "soft_joint_pos_limits": [
+        -2.2601747512817383,
+        2.6092748641967773
+      ],
+      "joint_vel_limits": 31.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 1,
+      "name": "right_hip_pitch_joint",
+      "parent": "pelvis",
+      "child": "right_hip_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999998153156,
+        -1.9218963248111504e-05,
+        -1.888726193427992e-11
+      ],
+      "xyz": [
+        0.06445199994777519,
+        1.2386940983433629e-06,
+        0.6472999975097432
+      ],
+      "default_joint_pos": -0.10000000149011612,
+      "joint_pos": -0.30298739671707153,
+      "joint_vel": 0.044221557676792145,
+      "joint_pos_limits": [
+        -2.5306997299194336,
+        2.8797998428344727
+      ],
+      "soft_joint_pos_limits": [
+        -2.2601747512817383,
+        2.6092748641967773
+      ],
+      "joint_vel_limits": 31.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 2,
+      "name": "waist_yaw_joint",
+      "parent": "pelvis",
+      "child": "waist_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        -1.8886955322121723e-11,
+        -1.5953807828408773e-11,
+        1.0
+      ],
+      "xyz": [
+        -4.591078385518532e-12,
+        -8.15865604242294e-12,
+        0.75
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 5.557036274694838e-06,
+      "joint_vel": 0.0018296523485332727,
+      "joint_pos_limits": [
+        -2.618000030517578,
+        2.618000030517578
+      ],
+      "soft_joint_pos_limits": [
+        -2.3561999797821045,
+        2.3561999797821045
+      ],
+      "joint_vel_limits": 31.999998092651367,
+      "joint_effort_limits": 88.0,
+      "soft_joint_vel_limits": 31.999998092651367
+    },
+    {
+      "id": 3,
+      "name": "left_hip_roll_joint",
+      "parent": "left_hip_pitch_link",
+      "child": "left_hip_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        0.9847439527511597,
+        0.0,
+        0.17400965094566345
+      ],
+      "world_axis": [
+        -1.7168658740536656e-05,
+        0.8879979098973768,
+        0.45984749953146126
+      ],
+      "xyz": [
+        -0.11645217133371916,
+        0.009085822326671277,
+        0.618222126942678
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.00010682899301173165,
+      "joint_vel": -0.059421561658382416,
+      "joint_pos_limits": [
+        -0.5235999226570129,
+        2.967099666595459
+      ],
+      "soft_joint_pos_limits": [
+        -0.34906482696533203,
+        2.792564630508423
+      ],
+      "joint_vel_limits": 19.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 4,
+      "name": "right_hip_roll_joint",
+      "parent": "right_hip_pitch_link",
+      "child": "right_hip_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        0.9847439527511597,
+        0.0,
+        0.17400965094566345
+      ],
+      "world_axis": [
+        -1.7159475407205227e-05,
+        0.8879686376723069,
+        0.4599040218547231
+      ],
+      "xyz": [
+        0.11645182284962927,
+        0.0090921631073379,
+        0.6182227099169078
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.0001552993489895016,
+      "joint_vel": -0.05121698975563049,
+      "joint_pos_limits": [
+        -2.967099666595459,
+        0.5235999226570129
+      ],
+      "soft_joint_pos_limits": [
+        -2.792564630508423,
+        0.34906482696533203
+      ],
+      "joint_vel_limits": 19.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 5,
+      "name": "waist_roll_joint",
+      "parent": "waist_yaw_link",
+      "child": "waist_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        -2.427658515228123e-05,
+        0.9999999997053154,
+        -1.29257011639288e-07
+      ],
+      "xyz": [
+        9.531491596524325e-08,
+        -0.003963492244554317,
+        0.7940000002738912
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 4.180589894531295e-05,
+      "joint_vel": 5.753219375037588e-05,
+      "joint_pos_limits": [
+        -0.5199999213218689,
+        0.5199999213218689
+      ],
+      "soft_joint_pos_limits": [
+        -0.4679999053478241,
+        0.4679999053478241
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 50.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 6,
+      "name": "left_hip_yaw_joint",
+      "parent": "left_hip_roll_link",
+      "child": "left_hip_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        -9.778775182142583e-05,
+        -0.45984748453151814,
+        0.8879979061954993
+      ],
+      "xyz": [
+        -0.11644044635928272,
+        0.08836293875733126,
+        0.5195004672081596
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 8.019796223379672e-05,
+      "joint_vel": -0.052968237549066544,
+      "joint_pos_limits": [
+        -2.7576000690460205,
+        2.7576000690460205
+      ],
+      "soft_joint_pos_limits": [
+        -2.481839895248413,
+        2.481839895248413
+      ],
+      "joint_vel_limits": 31.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 7,
+      "name": "right_hip_yaw_joint",
+      "parent": "right_hip_roll_link",
+      "child": "right_hip_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        -0.00014634226269954207,
+        -0.459903996393969,
+        0.8879686327144661
+      ],
+      "xyz": [
+        0.11646954858670708,
+        0.08837555427762925,
+        0.5195060499777128
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 3.736500730155967e-05,
+      "joint_vel": -0.036534905433654785,
+      "joint_pos_limits": [
+        -2.7576000690460205,
+        2.7576000690460205
+      ],
+      "soft_joint_pos_limits": [
+        -2.481839895248413,
+        2.481839895248413
+      ],
+      "joint_vel_limits": 31.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 32.0
+    },
+    {
+      "id": 8,
+      "name": "waist_pitch_joint",
+      "parent": "waist_roll_link",
+      "child": "torso_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999988381728,
+        -2.4445170124566328e-05,
+        4.154621558276297e-05
+      ],
+      "xyz": [
+        9.639188647270203e-08,
+        -0.003963491413742304,
+        0.793999969959259
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0015174185391515493,
+      "joint_vel": -0.018157100304961205,
+      "joint_pos_limits": [
+        -0.5199999213218689,
+        0.5199999213218689
+      ],
+      "soft_joint_pos_limits": [
+        -0.4679999053478241,
+        0.4679999053478241
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 50.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 9,
+      "name": "left_knee_joint",
+      "parent": "left_hip_yaw_link",
+      "child": "left_knee_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.999999990496433,
+        -4.136510289742929e-05,
+        -0.00013151449444594114
+      ],
+      "xyz": [
+        -0.11856440646076341,
+        0.10040591208950375,
+        0.32602902100503095
+      ],
+      "default_joint_pos": 0.30000001192092896,
+      "joint_pos": 0.7348150014877319,
+      "joint_vel": -0.10335548222064972,
+      "joint_pos_limits": [
+        -0.08726699650287628,
+        2.8797998428344727
+      ],
+      "soft_joint_pos_limits": [
+        0.061086416244506836,
+        2.7314465045928955
+      ],
+      "joint_vel_limits": 19.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 20.0
+    },
+    {
+      "id": 10,
+      "name": "right_knee_joint",
+      "parent": "right_hip_yaw_link",
+      "child": "right_knee_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999878238208,
+        1.9244201579726175e-05,
+        -0.00015486128949467162
+      ],
+      "xyz": [
+        0.11864862524967504,
+        0.10043089797003298,
+        0.3260360075459394
+      ],
+      "default_joint_pos": 0.30000001192092896,
+      "joint_pos": 0.7348187565803528,
+      "joint_vel": -0.10125460475683212,
+      "joint_pos_limits": [
+        -0.08726699650287628,
+        2.8797998428344727
+      ],
+      "soft_joint_pos_limits": [
+        0.061086416244506836,
+        2.7314465045928955
+      ],
+      "joint_vel_limits": 19.999998092651367,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 20.0
+    },
+    {
+      "id": 11,
+      "name": "left_shoulder_pitch_joint",
+      "parent": "torso_link",
+      "child": "left_shoulder_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.00019931413407903165,
+        0.9612458944320679,
+        0.2756924629211426
+      ],
+      "world_axis": [
+        -0.9612344551342884,
+        0.0005943151034369428,
+        0.2757317762834035
+      ],
+      "xyz": [
+        -0.10020971741449466,
+        0.00036633103454556185,
+        1.0417778403360645
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0012946287170052528,
+      "joint_vel": -0.032375238835811615,
+      "joint_pos_limits": [
+        -3.0891997814178467,
+        2.6703999042510986
+      ],
+      "soft_joint_pos_limits": [
+        -2.8012197017669678,
+        2.3824198246002197
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 12,
+      "name": "right_shoulder_pitch_joint",
+      "parent": "torso_link",
+      "child": "right_shoulder_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        -0.00019931413407903165,
+        0.9612458944320679,
+        -0.2756924629211426
+      ],
+      "world_axis": [
+        -0.9612573315058386,
+        -0.0006409260601468046,
+        -0.2756519095530001
+      ],
+      "xyz": [
+        0.10022028814244367,
+        0.0003711904749745367,
+        1.041769513804149
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0015233359299600124,
+      "joint_vel": -0.02666165679693222,
+      "joint_pos_limits": [
+        -3.0891997814178467,
+        2.6703999042510986
+      ],
+      "soft_joint_pos_limits": [
+        -2.8012197017669678,
+        2.3824198246002197
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 13,
+      "name": "left_ankle_pitch_joint",
+      "parent": "left_knee_link",
+      "child": "left_ankle_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999905129573,
+        -4.149880467589374e-05,
+        -0.00013134661927841017
+      ],
+      "xyz": [
+        -0.11842896860418825,
+        -0.025174991792633633,
+        0.05356727175503739
+      ],
+      "default_joint_pos": -0.20000000298023224,
+      "joint_pos": -0.43196964263916016,
+      "joint_vel": 0.057200536131858826,
+      "joint_pos_limits": [
+        -0.8726699352264404,
+        0.5235999226570129
+      ],
+      "soft_joint_pos_limits": [
+        -0.8028564453125,
+        0.4537864029407501
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 14,
+      "name": "right_ankle_pitch_joint",
+      "parent": "right_knee_link",
+      "child": "right_ankle_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999878418127,
+        1.9306279040274605e-05,
+        -0.00015473733271120918
+      ],
+      "xyz": [
+        0.11859391045357043,
+        -0.025133676273427358,
+        0.05356663334128592
+      ],
+      "default_joint_pos": -0.20000000298023224,
+      "joint_pos": -0.43191346526145935,
+      "joint_vel": 0.05845629423856735,
+      "joint_pos_limits": [
+        -0.8726699352264404,
+        0.5235999226570129
+      ],
+      "soft_joint_pos_limits": [
+        -0.8028564453125,
+        0.4537864029407501
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 15,
+      "name": "left_shoulder_roll_joint",
+      "parent": "left_shoulder_pitch_link",
+      "child": "left_shoulder_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0000001192092896,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.00018971277809406065,
+        0.9999961350861674,
+        -0.002816423331621612
+      ],
+      "xyz": [
+        -0.14055027450973828,
+        0.0003507398413159994,
+        1.0389608798148193
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -5.864542617928237e-05,
+      "joint_vel": 0.00853513740003109,
+      "joint_pos_limits": [
+        -1.5881999731063843,
+        2.251499652862549
+      ],
+      "soft_joint_pos_limits": [
+        -1.3962149620056152,
+        2.0595147609710693
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 16,
+      "name": "right_shoulder_roll_joint",
+      "parent": "right_shoulder_pitch_link",
+      "child": "right_shoulder_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0000001192092896,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        0.00020391006936959426,
+        0.9999954886234556,
+        -0.0030363748143799616
+      ],
+      "xyz": [
+        0.1405605904992126,
+        0.000354422507979347,
+        1.0389491925902556
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 6.215883331606165e-05,
+      "joint_vel": -0.006974767427891493,
+      "joint_pos_limits": [
+        -2.251499652862549,
+        1.5881999731063843
+      ],
+      "soft_joint_pos_limits": [
+        -2.0595147609710693,
+        1.3962149620056152
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 17,
+      "name": "left_ankle_roll_joint",
+      "parent": "left_ankle_pitch_link",
+      "child": "left_ankle_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        -4.164623081513002e-05,
+        0.9999999960710406,
+        7.825285940490962e-05
+      ],
+      "xyz": [
+        -0.11842664628877705,
+        -0.02517363858841429,
+        0.03600929139221751
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.0006172388675622642,
+      "joint_vel": 0.5877901911735535,
+      "joint_pos_limits": [
+        -0.26179996132850647,
+        0.26179996132850647
+      ],
+      "soft_joint_pos_limits": [
+        -0.23561996221542358,
+        0.23561996221542358
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 18,
+      "name": "right_ankle_roll_joint",
+      "parent": "right_ankle_pitch_link",
+      "child": "right_ankle_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        1.9381206886223556e-05,
+        0.999999996452422,
+        8.197270676186575e-05
+      ],
+      "xyz": [
+        0.11859664947858742,
+        -0.02513222270178011,
+        0.03600869540988569
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.0005669337697327137,
+      "joint_vel": 0.5684847831726074,
+      "joint_pos_limits": [
+        -0.26179996132850647,
+        0.26179996132850647
+      ],
+      "soft_joint_pos_limits": [
+        -0.23561996221542358,
+        0.23561996221542358
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 1000000000.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 19,
+      "name": "left_shoulder_yaw_joint",
+      "parent": "left_shoulder_roll_link",
+      "child": "left_shoulder_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        4.320908449526454e-05,
+        0.0028164612706309336,
+        0.9999960328315739
+      ],
+      "xyz": [
+        -0.14679474465410544,
+        5.889794752603585e-05,
+        0.9357614933439404
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 7.041107164695859e-05,
+      "joint_vel": -0.0006136508309282362,
+      "joint_pos_limits": [
+        -2.618000030517578,
+        2.618000030517578
+      ],
+      "soft_joint_pos_limits": [
+        -2.3561999797821045,
+        2.3561999797821045
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 20,
+      "name": "right_shoulder_yaw_joint",
+      "parent": "right_shoulder_roll_link",
+      "child": "right_shoulder_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        4.317718470251503e-05,
+        0.0030363536968516795,
+        0.9999953893353499
+      ],
+      "xyz": [
+        0.14679615607850696,
+        3.980192710396061e-05,
+        0.9357494579269462
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -9.92820059764199e-05,
+      "joint_vel": -0.0037453030236065388,
+      "joint_pos_limits": [
+        -2.618000030517578,
+        2.618000030517578
+      ],
+      "soft_joint_pos_limits": [
+        -2.3561999797821045,
+        2.3561999797821045
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 21,
+      "name": "left_elbow_joint",
+      "parent": "left_shoulder_yaw_link",
+      "child": "left_elbow_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999652165464,
+        -0.0002600687033563376,
+        4.394514182065111e-05
+      ],
+      "xyz": [
+        -0.14680232236902566,
+        0.015615056352049808,
+        0.8551993775587128
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.00130764814093709,
+      "joint_vel": -0.0689522847533226,
+      "joint_pos_limits": [
+        -1.0471998453140259,
+        2.0943996906280518
+      ],
+      "soft_joint_pos_limits": [
+        -0.8901198506355286,
+        1.9373197555541992
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 22,
+      "name": "right_elbow_joint",
+      "parent": "right_shoulder_yaw_link",
+      "child": "right_elbow_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999531210202,
+        0.00030326893048571575,
+        4.226006661406752e-05
+      ],
+      "xyz": [
+        0.14679747451848615,
+        0.015578248420911073,
+        0.8551838595497514
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0015522778267040849,
+      "joint_vel": -0.07255252450704575,
+      "joint_pos_limits": [
+        -1.0471998453140259,
+        2.0943996906280518
+      ],
+      "soft_joint_pos_limits": [
+        -0.8901198506355286,
+        1.9373197555541992
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 23,
+      "name": "left_wrist_roll_joint",
+      "parent": "left_elbow_link",
+      "child": "left_wrist_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.0002602193083383402,
+        0.9999914625475305,
+        -0.004123968715057623
+      ],
+      "xyz": [
+        -0.14871668155244697,
+        0.11557247048792439,
+        0.844787167953964
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -3.490329618216492e-05,
+      "joint_vel": 0.001068045967258513,
+      "joint_pos_limits": [
+        -1.972221851348877,
+        1.972221851348877
+      ],
+      "soft_joint_pos_limits": [
+        -1.7749996185302734,
+        1.7749996185302734
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 24,
+      "name": "right_wrist_roll_joint",
+      "parent": "right_elbow_link",
+      "child": "right_wrist_roll_link",
+      "axis": "X",
+      "parent_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "world_axis": [
+        0.0003032737824421019,
+        0.9999894271112153,
+        -0.0045884301014839715
+      ],
+      "xyz": [
+        0.1487152792918427,
+        0.11553074216339218,
+        0.8447250821740754
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 7.864864164730534e-05,
+      "joint_vel": -0.002317540580406785,
+      "joint_pos_limits": [
+        -1.972221851348877,
+        1.972221851348877
+      ],
+      "soft_joint_pos_limits": [
+        -1.7749996185302734,
+        1.7749996185302734
+      ],
+      "joint_vel_limits": 37.0,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 37.0
+    },
+    {
+      "id": 25,
+      "name": "left_wrist_pitch_joint",
+      "parent": "left_wrist_roll_link",
+      "child": "left_wrist_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999661073466,
+        -0.0002601964007304349,
+        9.118035755683799e-06
+      ],
+      "xyz": [
+        -0.1487265918650162,
+        0.1535721194488038,
+        0.8446304694770759
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0003167271497659385,
+      "joint_vel": -0.012510690838098526,
+      "joint_pos_limits": [
+        -1.6144295930862427,
+        1.6144295930862427
+      ],
+      "soft_joint_pos_limits": [
+        -1.4529865980148315,
+        1.4529865980148315
+      ],
+      "joint_vel_limits": 21.999998092651367,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 21.999998092651367
+    },
+    {
+      "id": 26,
+      "name": "right_wrist_pitch_joint",
+      "parent": "right_wrist_roll_link",
+      "child": "right_wrist_pitch_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999465171734,
+        0.00030390397499523636,
+        0.00012086365996698513
+      ],
+      "xyz": [
+        0.14872678480000015,
+        0.1535303263005879,
+        0.8445507118833784
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 0.0003972043050453067,
+      "joint_vel": -0.012229335494339466,
+      "joint_pos_limits": [
+        -1.6144295930862427,
+        1.6144295930862427
+      ],
+      "soft_joint_pos_limits": [
+        -1.4529865980148315,
+        1.4529865980148315
+      ],
+      "joint_vel_limits": 21.999998092651367,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 21.999998092651367
+    },
+    {
+      "id": 27,
+      "name": "left_wrist_yaw_joint",
+      "parent": "left_wrist_pitch_link",
+      "child": "left_wrist_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        8.039733267282131e-06,
+        0.004440380249919243,
+        0.9999901414307036
+      ],
+      "xyz": [
+        -0.14873859468699338,
+        0.19957165735838348,
+        0.8444262224239859
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 1.2525756574177649e-06,
+      "joint_vel": 0.00039793745963834226,
+      "joint_pos_limits": [
+        -1.6144295930862427,
+        1.6144295930862427
+      ],
+      "soft_joint_pos_limits": [
+        -1.4529865980148315,
+        1.4529865980148315
+      ],
+      "joint_vel_limits": 21.999998092651367,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 21.999998092651367
+    },
+    {
+      "id": 28,
+      "name": "right_wrist_yaw_joint",
+      "parent": "right_wrist_pitch_link",
+      "child": "right_wrist_yaw_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        0.00012235083042232473,
+        0.004985316288742912,
+        0.9999875657485824
+      ],
+      "xyz": [
+        0.14874074782706437,
+        0.19952974089708628,
+        0.8443214025494329
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -4.86529097543098e-06,
+      "joint_vel": -0.0008264844072982669,
+      "joint_pos_limits": [
+        -1.6144295930862427,
+        1.6144295930862427
+      ],
+      "soft_joint_pos_limits": [
+        -1.4529865980148315,
+        1.4529865980148315
+      ],
+      "joint_vel_limits": 21.999998092651367,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 21.999998092651367
+    },
+    {
+      "id": 29,
+      "name": "left_hand_index_0_joint",
+      "parent": "left_hand_palm_link",
+      "child": "left_hand_index_0_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.794670544124855e-05,
+        0.004495333994894458,
+        0.9999898936266903
+      ],
+      "xyz": [
+        -0.15331847105764687,
+        0.3188879458052264,
+        0.8696562707250682
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -4.5088393108017044e-07,
+      "joint_vel": 0.00043284916318953037,
+      "joint_pos_limits": [
+        -1.5707963705062866,
+        0.0
+      ],
+      "soft_joint_pos_limits": [
+        -1.49225652217865,
+        -0.07853984832763672
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 30,
+      "name": "left_hand_middle_0_joint",
+      "parent": "left_hand_palm_link",
+      "child": "left_hand_middle_0_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.794670544124855e-05,
+        0.004495333994894458,
+        0.9999898936266903
+      ],
+      "xyz": [
+        -0.15332577106696688,
+        0.31862858229828606,
+        0.8126568573342269
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -3.0440327236647136e-07,
+      "joint_vel": 0.00028065714286640286,
+      "joint_pos_limits": [
+        -1.5707963705062866,
+        0.0
+      ],
+      "soft_joint_pos_limits": [
+        -1.49225652217865,
+        -0.07853984832763672
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 31,
+      "name": "left_hand_thumb_0_joint",
+      "parent": "left_hand_palm_link",
+      "child": "left_hand_thumb_0_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999952156855,
+        -7.006339944461211e-05,
+        6.826235338231774e-05
+      ],
+      "xyz": [
+        -0.15172844896675883,
+        0.2665586167355191,
+        0.8413938883337417
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.00017386495892424136,
+      "joint_vel": 0.0007020437042228878,
+      "joint_pos_limits": [
+        -1.0471975803375244,
+        1.0471975803375244
+      ],
+      "soft_joint_pos_limits": [
+        -0.942477822303772,
+        0.942477822303772
+      ],
+      "joint_vel_limits": 6.856999397277832,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 6.856999397277832
+    },
+    {
+      "id": 32,
+      "name": "right_hand_index_0_joint",
+      "parent": "right_hand_palm_link",
+      "child": "right_hand_index_0_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.241979053629467e-05,
+        0.0050402248373904385,
+        0.999987296037984
+      ],
+      "xyz": [
+        0.15333152895500082,
+        0.31886014631981796,
+        0.8694887201397299
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -1.6642955813495064e-07,
+      "joint_vel": -1.2366452892820234e-06,
+      "joint_pos_limits": [
+        0.0,
+        1.5707963705062866
+      ],
+      "soft_joint_pos_limits": [
+        0.07853984832763672,
+        1.49225652217865
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 33,
+      "name": "right_hand_middle_0_joint",
+      "parent": "right_hand_palm_link",
+      "child": "right_hand_middle_0_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.241979053629467e-05,
+        0.0050402248373904385,
+        0.999987296037984
+      ],
+      "xyz": [
+        0.15333139792891246,
+        0.3185697238804209,
+        0.8124894560707225
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 2.015940481214784e-05,
+      "joint_vel": -0.00033095249091275036,
+      "joint_pos_limits": [
+        0.0,
+        1.5707963705062866
+      ],
+      "soft_joint_pos_limits": [
+        0.07853984832763672,
+        1.49225652217865
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 34,
+      "name": "right_hand_thumb_0_joint",
+      "parent": "right_hand_palm_link",
+      "child": "right_hand_thumb_0_link",
+      "axis": "Y",
+      "parent_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "world_axis": [
+        -0.9999999912552902,
+        0.00011690296397835425,
+        6.18313582710704e-05
+      ],
+      "xyz": [
+        0.15173537900201609,
+        0.26651549961326804,
+        0.841255063343933
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -0.00016674259677529335,
+      "joint_vel": 0.0007050193380564451,
+      "joint_pos_limits": [
+        -1.0471975803375244,
+        1.0471975803375244
+      ],
+      "soft_joint_pos_limits": [
+        -0.942477822303772,
+        0.942477822303772
+      ],
+      "joint_vel_limits": 6.856999397277832,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 6.856999397277832
+    },
+    {
+      "id": 35,
+      "name": "left_hand_index_1_joint",
+      "parent": "left_hand_index_0_link",
+      "child": "left_hand_index_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.793873640575296e-05,
+        0.0044952050250486805,
+        0.999989894206992
+      ],
+      "xyz": [
+        -0.15331291052600307,
+        0.36468747585977657,
+        0.8694478657379824
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -9.014127044792986e-08,
+      "joint_vel": 8.654010889586061e-05,
+      "joint_pos_limits": [
+        -1.7453291416168213,
+        0.0
+      ],
+      "soft_joint_pos_limits": [
+        -1.6580626964569092,
+        -0.08726650476455688
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 36,
+      "name": "left_hand_middle_1_joint",
+      "parent": "left_hand_middle_0_link",
+      "child": "left_hand_middle_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.792332402268024e-05,
+        0.004495260846904342,
+        0.9999898939571041
+      ],
+      "xyz": [
+        -0.1533202126349325,
+        0.36442810623828314,
+        0.8124484182209205
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -7.359480491686554e-08,
+      "joint_vel": 6.844843301223591e-05,
+      "joint_pos_limits": [
+        -1.7453291416168213,
+        0.0
+      ],
+      "soft_joint_pos_limits": [
+        -1.6580626964569092,
+        -0.08726650476455688
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 37,
+      "name": "left_hand_thumb_1_joint",
+      "parent": "left_hand_thumb_0_link",
+      "child": "left_hand_thumb_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.797916173801825e-05,
+        0.0043215879313238306,
+        0.9999906595846709
+      ],
+      "xyz": [
+        -0.13242875320233438,
+        0.26405629552787085,
+        0.8414023097682131
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -3.8171975802470115e-07,
+      "joint_vel": -0.003470593597739935,
+      "joint_pos_limits": [
+        -0.7243116497993469,
+        1.0471975803375244
+      ],
+      "soft_joint_pos_limits": [
+        -0.6357361078262329,
+        0.9586220979690552
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 38,
+      "name": "right_hand_index_1_joint",
+      "parent": "right_hand_index_0_link",
+      "child": "right_hand_index_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.245024540884722e-05,
+        0.005040087791467854,
+        0.9999872967268241
+      ],
+      "xyz": [
+        0.15333685798483776,
+        0.3646595618186661,
+        0.8692578797701266
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -6.950127140470386e-09,
+      "joint_vel": -2.909201839429443e-07,
+      "joint_pos_limits": [
+        0.0,
+        1.7453291416168213
+      ],
+      "soft_joint_pos_limits": [
+        0.08726650476455688,
+        1.6580626964569092
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 39,
+      "name": "right_hand_middle_1_joint",
+      "parent": "right_hand_middle_0_link",
+      "child": "right_hand_middle_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.241834415324386e-05,
+        0.005040119580339986,
+        0.9999872965685946
+      ],
+      "xyz": [
+        0.1533358089008627,
+        0.3643691382774844,
+        0.8122586122233723
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 3.1255167414201424e-06,
+      "joint_vel": -8.191643428290263e-05,
+      "joint_pos_limits": [
+        0.0,
+        1.7453291416168213
+      ],
+      "soft_joint_pos_limits": [
+        0.08726650476455688,
+        1.6580626964569092
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 40,
+      "name": "right_hand_thumb_1_joint",
+      "parent": "right_hand_thumb_0_link",
+      "child": "right_hand_thumb_1_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.246490449018639e-05,
+        0.004873537662268953,
+        0.9999881222938553
+      ],
+      "xyz": [
+        0.1324350733302512,
+        0.26401777928597164,
+        0.8412684472325671
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -3.282547913840972e-05,
+      "joint_vel": 0.0032891861628741026,
+      "joint_pos_limits": [
+        -1.0471975803375244,
+        0.7243116497993469
+      ],
+      "soft_joint_pos_limits": [
+        -0.9586220979690552,
+        0.6357361078262329
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 41,
+      "name": "left_hand_thumb_2_joint",
+      "parent": "left_hand_thumb_1_link",
+      "child": "left_hand_thumb_2_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.797047014605811e-05,
+        0.004321613772862909,
+        0.9999906594735838
+      ],
+      "xyz": [
+        -0.08662876465824414,
+        0.26405072292663373,
+        0.841396513570908
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": 4.5187735508989135e-07,
+      "joint_vel": -0.0004337954451330006,
+      "joint_pos_limits": [
+        0.0,
+        1.7453291416168213
+      ],
+      "soft_joint_pos_limits": [
+        0.08726650476455688,
+        1.6580626964569092
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    },
+    {
+      "id": 42,
+      "name": "right_hand_thumb_2_joint",
+      "parent": "right_hand_thumb_1_link",
+      "child": "right_hand_thumb_2_link",
+      "axis": "Z",
+      "parent_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "world_axis": [
+        6.245936646589087e-05,
+        0.0048736243580942635,
+        0.9999881218716768
+      ],
+      "xyz": [
+        0.08663508355819681,
+        0.26402463081940303,
+        0.8412713071597486
+      ],
+      "default_joint_pos": 0.0,
+      "joint_pos": -4.337799509812612e-06,
+      "joint_vel": 0.00048265024088323116,
+      "joint_pos_limits": [
+        -1.7453291416168213,
+        0.0
+      ],
+      "soft_joint_pos_limits": [
+        -1.6580626964569092,
+        -0.08726650476455688
+      ],
+      "joint_vel_limits": 11.999999046325684,
+      "joint_effort_limits": 300.0,
+      "soft_joint_vel_limits": 11.999999046325684
+    }
+  ],
+  "sha256": null
+}

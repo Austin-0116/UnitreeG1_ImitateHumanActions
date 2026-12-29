@@ -1,0 +1,15 @@
+{
+  "name": "P04_kiss",
+  "frames": 499,
+  "ids": {
+    "1": 499
+  },
+  "meta_counts": {
+    "1": 499
+  },
+  "bad": [],
+  "minimum_pixels": 324938,
+  "max_pixels": 398423,
+  "min_iou": 0.8633144001844556,
+  "min_iou_frame": 476
+}

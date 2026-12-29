@@ -1,0 +1,15 @@
+{
+  "name": "P02_handsup",
+  "frames": 1036,
+  "ids": {
+    "1": 1036
+  },
+  "meta_counts": {
+    "1": 1036
+  },
+  "bad": [],
+  "minimum_pixels": 308870,
+  "max_pixels": 405048,
+  "min_iou": 0.9600054115807829,
+  "min_iou_frame": 35
+}

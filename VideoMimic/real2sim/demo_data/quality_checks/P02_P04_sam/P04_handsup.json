@@ -1,0 +1,15 @@
+{
+  "name": "P04_handsup",
+  "frames": 441,
+  "ids": {
+    "1": 441
+  },
+  "meta_counts": {
+    "1": 441
+  },
+  "bad": [],
+  "minimum_pixels": 383697,
+  "max_pixels": 460416,
+  "min_iou": 0.8747536243086136,
+  "min_iou_frame": 48
+}

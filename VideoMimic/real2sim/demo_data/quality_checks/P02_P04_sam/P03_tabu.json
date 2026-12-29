@@ -1,0 +1,15 @@
+{
+  "name": "P03_tabu",
+  "frames": 620,
+  "ids": {
+    "1": 620
+  },
+  "meta_counts": {
+    "1": 620
+  },
+  "bad": [],
+  "minimum_pixels": 277632,
+  "max_pixels": 398939,
+  "min_iou": 0.9300177800355601,
+  "min_iou_frame": 563
+}

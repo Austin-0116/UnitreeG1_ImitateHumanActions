@@ -1,0 +1,159 @@
+from pathlib import Path
+import xml.etree.ElementTree as ET
+import numpy as np,torch,h5py,json,csv
+from scipy.spatial.transform import Rotation
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import find_peaks
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+torch.set_num_threads(2)
+torch.set_default_dtype(torch.float64)
+base=Path(__file__).parent
+data=Path('demo_data/g1_joint_analysis')
+names=json.loads((data/'vm_order.json').read_text())
+robot=ET.parse(data/'g1_29dof_anneal_23dof_foot.urdf')
+nodes={j.get('name'):j for j in robot.findall('joint')}
+assert set(names)=={k for k,j in nodes.items() if j.get('type')=='revolute'}
+limits=np.array([[float(nodes[k].find('limit').get(p)) for p in ('lower','upper','velocity')] for k in names])
+low,high,speed=limits.T
+fps=14805000/494099
+ground=base.parent.parent/'P01_opt/ground'
+with h5py.File(ground/'gravity_calibrated_keypoints.h5') as f:
+    xyz=torch.tensor(f['joints/1'][()],dtype=torch.float64)
+    root=f['root_orient/1'][:,0]@np.eye(3)[:,[2,0,1]]
+n=len(xyz)
+contacts=np.load(ground/'correction.npz')['contact']
+def unit(v):
+    return torch.nn.functional.normalize(v,dim=-1)
+def vector(j,key):
+    return np.fromstring(j.get(key),sep=' ')
+def make_joint(name):
+    j=nodes[name]
+    origin=j.find('origin')
+    offset=torch.tensor(vector(origin,'xyz'))
+    orient=torch.tensor(Rotation.from_euler('xyz',vector(origin,'rpy')).as_matrix())
+    axis=vector(j.find('axis'),'xyz')
+    skew=torch.tensor(np.cross(np.eye(3),axis))
+    return offset,orient,skew,skew@skew
+chain=[make_joint(k) for k in names]
+forearms=[]
+for side in ['left','right']:
+    offsets=[vector(nodes[side+'_wrist_'+axis+'_joint'].find('origin'),'xyz') for axis in ['roll','pitch','yaw']]
+    forearms.append(torch.tensor(np.sum(offsets,axis=0)))
+def forward(angles,rotation):
+    positions=[]
+    rotations=[]
+    for i,(offset,orient,skew,square) in enumerate(chain):
+        parent={0:-1,6:-1,12:-1,15:14,19:14}.get(i,i-1)
+        pos,rot=(0,rotation) if parent<0 else (positions[parent],rotations[parent])
+        positions.append(pos+rot@offset)
+        a=angles[:,i,None,None]
+        rotations.append(rot@orient@(torch.eye(3)+torch.sin(a)*skew+(1-torch.cos(a))*square))
+    return positions,rotations
+def solve(initial,rotation,constrained=False):
+    q=torch.tensor(initial,requires_grad=True)
+    pitch=torch.zeros(n,requires_grad=constrained)
+    optimizer=torch.optim.LBFGS([q,pitch],max_iter=115,line_search_fn='strong_wolfe')
+    def closure():
+        optimizer.zero_grad()
+        skew=chain[0][2]
+        angle=pitch[:,None,None]
+        delta=torch.eye(3)+torch.sin(angle)*skew+(1-torch.cos(angle))*(skew@skew)
+        p,r=forward(q,rotation@delta)
+        loss=.003*q.square().sum()
+        def match(a,b,w=1):
+            return w*(unit(a)-unit(b)).square().sum()
+        loss+=match(r[14][:,:,2],xyz[:,12]-xyz[:,0],3)
+        loss+=match(r[14][:,:,1],xyz[:,16]-xyz[:,17])
+        for side in range(2):
+            leg,arm=6*side,15+4*side
+            loss+=match(p[leg+3]-p[leg],xyz[:,4+side]-xyz[:,1+side],2)
+            loss+=match(p[leg+4]-p[leg+3],xyz[:,7+side]-xyz[:,4+side],2)
+            loss+=match(p[arm+3]-p[arm],xyz[:,18+side]-xyz[:,16+side])
+            loss+=match(r[arm+3]@forearms[side],xyz[:,20+side]-xyz[:,18+side])
+            loss+=match(r[leg+5][:,:,2],torch.tensor([0.,0.,1.]),6 if constrained else 1)
+            toe=xyz[:,10+side]-xyz[:,7+side]
+            loss+=match(r[leg+5][:,:,0],toe*torch.tensor([1.,1.,0.]),.3)
+        loss+=((p[5]-p[11]-torch.tensor([.215,0.,0.]))**2).sum()*(120 if constrained else 10)
+        if constrained:
+            loss+=.12*pitch.square().sum()+.8*pitch.diff().square().sum()
+            loss+=100*((q-torch.tensor(high)).relu().square()+(torch.tensor(low)-q).relu().square()).sum()
+            loss+=.25*q.diff(dim=0).square().sum()
+        loss.backward()
+        return loss
+    optimizer.step(closure)
+    if constrained:
+        return q.detach().numpy(),pitch.detach().numpy()
+    return q.detach().numpy()
+initial=np.zeros((n,23))
+for side in range(2):
+    thigh=unit(xyz[:,4+side]-xyz[:,1+side])
+    shin=unit(xyz[:,7+side]-xyz[:,4+side])
+    knee=torch.acos((thigh*shin).sum(1).clamp(-1,1)).numpy()
+    initial[:,side*6]=-knee*.65
+    initial[:,side*6+3]=knee
+    initial[:,side*6+4]=-knee*.35
+    initial[:,18+side*4]=1.1
+raw=solve(initial,torch.tensor(root))
+smooth=gaussian_filter1d(root,1.5,axis=0)
+u,_,v=np.linalg.svd(smooth)
+root=u@v
+rot=torch.tensor(root)
+fit,pitch=solve(np.clip(raw,low,high),rot,True)
+root=root@Rotation.from_euler('y',gaussian_filter1d(pitch,1.5)[:,None]).as_matrix()
+rot=torch.tensor(root)
+cap=np.minimum(speed,6.)
+limited=np.clip(fit,low,high)
+smoothed=gaussian_filter1d(limited,1.5,axis=0)
+target=smoothed.copy()
+for i in range(1,n):
+    target[i]=target[i-1]+np.clip(target[i]-target[i-1],-cap/fps,cap/fps)
+pos,ori=forward(torch.tensor(target),rot)
+feet=torch.stack([pos[5],pos[11]],1).numpy()
+translation=-feet.mean(1)+[0.,0.,.035]
+feet+=translation[:,None]
+velocity=np.abs(np.diff(target,axis=0))*fps
+assert np.isfinite(target).all() and (velocity<=cap+1e-8).all()
+assert (target>=low-1e-8).all() and (target<=high+1e-8).all()
+with h5py.File(base/'P01-xiadun-G1.h5','w') as out:
+    out.attrs['joint_names']=names
+    out.attrs['fps']=fps
+    out.attrs['source']='P01_xiadun offline directional IK, approximate sole height, xyzw quaternion'
+    out['joints']=target
+    out['raw_joints']=raw
+    out['limited_joints']=limited
+    out['smoothed_joints']=smoothed
+    out['root_pos']=translation
+    out['root_quat']=Rotation.from_matrix(root).as_quat()
+    for side,label in enumerate(['left','right']):out['contacts/'+label+'_foot']=contacts[:,side]
+    out['limits']=limits
+    out['speed_cap']=cap
+time=np.arange(n)/fps
+np.savetxt(base/'P01-G1-angles.csv',np.c_[time,raw,target],delimiter=',',comments='',header=','.join(['seconds']+[prefix+k for prefix in ['raw_','final_'] for k in names]))
+fig,axes=plt.subplots(8,3,figsize=(15,18),sharex=True,layout='constrained')
+for i,ax in enumerate(axes.flat):
+    if i==23:
+        ax.axis('off')
+        continue
+    ax.plot(time,np.rad2deg(raw[:,i]),color='#db7836',lw=1.3,label='Raw IK')
+    ax.plot(time,np.rad2deg(target[:,i]),color='#12687c',lw=1.6,label='Constrained')
+    ax.set_title(names[i][:-6].replace('_',' '),loc='left')
+    ax.grid(alpha=.2)
+axes[0,0].legend(fontsize=8)
+fig.supxlabel('Time (s)')
+fig.supylabel('Angle (degrees)')
+fig.suptitle('P01   /   Squat     •     G1 joint references',fontsize=20)
+fig.savefig(base/'P01-G1-curves.png',dpi=125)
+peaks=find_peaks(target[:,[3,9]].mean(1),distance=45,height=1.3)[0]
+stats=dict(peaks=(peaks+1).tolist(),knees=np.rad2deg(target[peaks][:,[3,9]]).round(1).tolist(),raw_outside=int(((raw<low)|(raw>high)).sum()),raw_peak=float(abs(np.diff(raw,axis=0)).max()*fps),peak=float(velocity.max()),foot_step_mm=np.percentile(np.linalg.norm(np.diff(feet,axis=0),axis=2)*1000,[50,95,100]).tolist(),foot_offset_mm=np.percentile(np.linalg.norm(feet[:,0]-[.1075,0,.035],axis=1)*1000,[50,95,100]).tolist())
+for i in range(2):
+    for label,a,b,vector in [('upper',16,18,pos[18+i*4]-pos[15+i*4]),('fore',18,20,ori[18+i*4]@forearms[i])]:
+        err=torch.acos((unit(vector)*unit(xyz[:,b+i]-xyz[:,a+i])).sum(1).clamp(-1,1))
+        stats[label+str(i)]=float(torch.rad2deg(err.mean()))
+angle=torch.acos((ori[14][:,:,2]*unit(xyz[:,12]-xyz[:,0])).sum(1).clamp(-1,1))
+stats['torso_deg']=float(torch.rad2deg(angle).mean())
+stats['torso_p95']=float(torch.rad2deg(angle).quantile(.95))
+stats['torso_bottom']=torch.rad2deg(angle)[peaks].tolist()
+print(stats)
+(base/'stats.json').write_text(json.dumps(stats,indent=2))

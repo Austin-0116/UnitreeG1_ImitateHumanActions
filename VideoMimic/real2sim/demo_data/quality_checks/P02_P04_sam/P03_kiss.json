@@ -1,0 +1,15 @@
+{
+  "name": "P03_kiss",
+  "frames": 753,
+  "ids": {
+    "1": 753
+  },
+  "meta_counts": {
+    "1": 753
+  },
+  "bad": [],
+  "minimum_pixels": 296875,
+  "max_pixels": 369183,
+  "min_iou": 0.9256275887951565,
+  "min_iou_frame": 62
+}

@@ -1,0 +1,15 @@
+{
+  "name": "xiadun",
+  "frames": 329,
+  "ids": {
+    "1": 329
+  },
+  "meta_counts": {
+    "1": 329
+  },
+  "bad": [],
+  "minimum_pixels": 270583,
+  "max_pixels": 519409,
+  "min_iou": 0.8525433052577533,
+  "min_iou_frame": 140
+}
