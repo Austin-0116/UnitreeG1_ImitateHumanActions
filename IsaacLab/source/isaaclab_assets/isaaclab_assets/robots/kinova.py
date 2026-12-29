@@ -14,9 +14,6 @@ The following configuration parameters are available:
 Reference: https://github.com/Kinovarobotics/kinova-ros
 """
 
-from isaaclab_isaacsim.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
-from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
@@ -29,13 +26,13 @@ from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 KINOVA_JACO2_N7S300_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/Kinova/Jaco2/J2N7S300/j2n7s300_instanceable.usd",
-        rigid_props=PhysxRigidBodyCfg(disable_gravity=False, max_depenetration_velocity=5.0),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+            disable_gravity=False,
+            max_depenetration_velocity=5.0,
+        ),
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
+        ),
         activate_contact_sensors=False,
     ),
     init_state=ArticulationCfg.InitialStateCfg(
@@ -54,7 +51,7 @@ KINOVA_JACO2_N7S300_CFG = ArticulationCfg(
     actuators={
         "arm": ImplicitActuatorCfg(
             joint_names_expr=[".*_joint_[1-7]"],
-            joint_effort_limit={
+            effort_limit_sim={
                 ".*_joint_[1-2]": 80.0,
                 ".*_joint_[3-4]": 40.0,
                 ".*_joint_[5-7]": 20.0,
@@ -70,7 +67,7 @@ KINOVA_JACO2_N7S300_CFG = ArticulationCfg(
         ),
         "gripper": ImplicitActuatorCfg(
             joint_names_expr=[".*_finger_[1-3]", ".*_finger_tip_[1-3]"],
-            joint_effort_limit=2.0,
+            effort_limit_sim=2.0,
             stiffness=1.2,
             damping=0.01,
         ),
@@ -82,13 +79,13 @@ KINOVA_JACO2_N7S300_CFG = ArticulationCfg(
 KINOVA_JACO2_N6S300_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/Kinova/Jaco2/J2N6S300/j2n6s300_instanceable.usd",
-        rigid_props=PhysxRigidBodyCfg(disable_gravity=False, max_depenetration_velocity=5.0),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+            disable_gravity=False,
+            max_depenetration_velocity=5.0,
+        ),
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
+        ),
         activate_contact_sensors=False,
     ),
     init_state=ArticulationCfg.InitialStateCfg(
@@ -106,7 +103,7 @@ KINOVA_JACO2_N6S300_CFG = ArticulationCfg(
     actuators={
         "arm": ImplicitActuatorCfg(
             joint_names_expr=[".*_joint_[1-6]"],
-            joint_effort_limit={
+            effort_limit_sim={
                 ".*_joint_[1-2]": 80.0,
                 ".*_joint_3": 40.0,
                 ".*_joint_[4-6]": 20.0,
@@ -122,7 +119,7 @@ KINOVA_JACO2_N6S300_CFG = ArticulationCfg(
         ),
         "gripper": ImplicitActuatorCfg(
             joint_names_expr=[".*_finger_[1-3]", ".*_finger_tip_[1-3]"],
-            joint_effort_limit=2.0,
+            effort_limit_sim=2.0,
             stiffness=1.2,
             damping=0.01,
         ),
@@ -134,13 +131,13 @@ KINOVA_JACO2_N6S300_CFG = ArticulationCfg(
 KINOVA_GEN3_N7_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/Kinova/Gen3/gen3n7_instanceable.usd",
-        rigid_props=PhysxRigidBodyCfg(disable_gravity=False, max_depenetration_velocity=5.0),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+            disable_gravity=False,
+            max_depenetration_velocity=5.0,
+        ),
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=0
+        ),
         activate_contact_sensors=False,
     ),
     init_state=ArticulationCfg.InitialStateCfg(
@@ -157,7 +154,7 @@ KINOVA_GEN3_N7_CFG = ArticulationCfg(
     actuators={
         "arm": ImplicitActuatorCfg(
             joint_names_expr=["joint_[1-7]"],
-            joint_effort_limit={
+            effort_limit={
                 "joint_[1-4]": 39.0,
                 "joint_[5-7]": 9.0,
             },

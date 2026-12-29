@@ -14,14 +14,15 @@ import torch
 import isaaclab.utils.string as string_utils
 from isaaclab.assets.articulation import Articulation
 from isaaclab.managers.action_manager import ActionTerm
-from isaaclab.utils import index_fill_
 from isaaclab.utils.math import euler_xyz_from_quat
 
 if TYPE_CHECKING:
-    from ... import ManagerBasedEnv
-    from ...utils.io_descriptors import GenericActionIODescriptor
+    from isaaclab.envs import ManagerBasedEnv
+    from isaaclab.envs.utils.io_descriptors import GenericActionIODescriptor
+
     from . import actions_cfg
 
+# import logger
 logger = logging.getLogger(__name__)
 
 
@@ -116,7 +117,7 @@ class NonHolonomicAction(ActionTerm):
                 self._clip = torch.tensor([[-float("inf"), float("inf")]], device=self.device).repeat(
                     self.num_envs, self.action_dim, 1
                 )
-                index_list, _, value_list = string_utils.resolve_matching_names_values(self.cfg.clip, self.action_names)
+                index_list, _, value_list = string_utils.resolve_matching_names_values(self.cfg.clip, self._joint_names)
                 self._clip[:, index_list] = torch.tensor(value_list, device=self.device)
             else:
                 raise ValueError(f"Unsupported clip type: {type(cfg.clip)}. Supported types are dict.")
@@ -128,11 +129,6 @@ class NonHolonomicAction(ActionTerm):
     @property
     def action_dim(self) -> int:
         return 2
-
-    @property
-    def action_names(self) -> list[str]:
-        """Action component names matched by the clip keys: ``lin_vel_x`` [m/s] and ``ang_vel_z`` [rad/s]."""
-        return ["lin_vel_x", "ang_vel_z"]
 
     @property
     def raw_actions(self) -> torch.Tensor:
@@ -188,14 +184,14 @@ class NonHolonomicAction(ActionTerm):
 
     def apply_actions(self):
         # obtain current heading
-        quat_w = self._asset.data.body_quat_w.torch[:, self._body_idx].view(self.num_envs, 4)
+        quat_w = self._asset.data.body_quat_w[:, self._body_idx].view(self.num_envs, 4)
         yaw_w = euler_xyz_from_quat(quat_w)[2]
         # compute joint velocities targets
         self._joint_vel_command[:, 0] = torch.cos(yaw_w) * self.processed_actions[:, 0]  # x
         self._joint_vel_command[:, 1] = torch.sin(yaw_w) * self.processed_actions[:, 0]  # y
         self._joint_vel_command[:, 2] = self.processed_actions[:, 1]  # yaw
         # set the joint velocity targets
-        self._asset.set_joint_velocity_target_index(target=self._joint_vel_command, joint_ids=self._joint_ids)
+        self._asset.set_joint_velocity_target(self._joint_vel_command, joint_ids=self._joint_ids)
 
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
-        index_fill_(self._raw_actions, env_ids, 0.0)
+        self._raw_actions[env_ids] = 0.0

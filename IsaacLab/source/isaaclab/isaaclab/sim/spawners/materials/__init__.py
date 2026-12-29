@@ -38,7 +38,7 @@ Usage:
         visual_material_cfg.func("/World/Looks/glassMaterial", visual_material_cfg)
 
         # create a mesh prim
-        cube_cfg = sim_utils.CuboidCfg(size=(1.0, 1.0, 1.0))
+        cube_cfg = sim_utils.CubeCfg(size=[1.0, 1.0, 1.0])
         cube_cfg.func("/World/Primitives/Cube", cube_cfg)
 
         # bind the cube to the visual material
@@ -52,36 +52,7 @@ Usage:
 .. _Physics Scene: https://openusd.org/dev/api/usd_physics_page_front.html
 """
 
-from isaaclab.utils.module import lazy_export
-
-_stub_getattr, _stub_dir, __all__ = lazy_export()
-
-# Names that moved out of this module into ``isaaclab_isaacsim.sim.spawners.materials``.
-# Resolved lazily on first access so importing ``isaaclab.sim.spawners.materials`` does
-# not require ``isaaclab_isaacsim`` to be installed.
-_PHYSX_FORWARDS = frozenset({
-    "DeformableBodyMaterialCfg",
-    "RigidBodyMaterialCfg",
-    "SurfaceDeformableBodyMaterialCfg",
-    "PhysxRigidBodyMaterialCfg",
-    "PhysxDeformableBodyMaterialCfg",
-    "PhysxSurfaceDeformableBodyMaterialCfg",
-})
-
-
-def __getattr__(name):
-    if name in _PHYSX_FORWARDS:
-        try:
-            from isaaclab_isaacsim.sim.spawners.materials import physics_materials_cfg as _physx_cfg
-        except ImportError as e:
-            raise ImportError(
-                f"'isaaclab.sim.spawners.materials.{name}' has moved to"
-                " 'isaaclab_isaacsim.sim.spawners.materials'. Install the isaaclab_isaacsim extension"
-                " or update your import. This forwarding shim is scheduled for removal in 4.0."
-            ) from e
-        return getattr(_physx_cfg, name)
-    return _stub_getattr(name)
-
-
-def __dir__():
-    return sorted(set(_stub_dir()) | _PHYSX_FORWARDS)
+from .physics_materials import spawn_deformable_body_material, spawn_rigid_body_material
+from .physics_materials_cfg import DeformableBodyMaterialCfg, PhysicsMaterialCfg, RigidBodyMaterialCfg
+from .visual_materials import spawn_from_mdl_file, spawn_preview_surface
+from .visual_materials_cfg import GlassMdlCfg, MdlFileCfg, PreviewSurfaceCfg, VisualMaterialCfg

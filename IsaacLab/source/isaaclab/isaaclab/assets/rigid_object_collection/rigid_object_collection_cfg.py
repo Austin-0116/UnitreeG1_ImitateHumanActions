@@ -4,20 +4,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 from dataclasses import MISSING
-from typing import TYPE_CHECKING
 
-from ...utils import configclass
-from ..rigid_object import RigidObjectCfg
+from isaaclab.assets.rigid_object import RigidObjectCfg
+from isaaclab.utils import configclass
 
-if TYPE_CHECKING:
-    from .rigid_object_collection import RigidObjectCollection
+from .rigid_object_collection import RigidObjectCollection
 
 
 @configclass
 class RigidObjectCollectionCfg:
     """Configuration parameters for a rigid object collection."""
 
-    class_type: type["RigidObjectCollection"] | str = "{DIR}.rigid_object_collection:RigidObjectCollection"
+    class_type: type = RigidObjectCollection
     """The associated asset class.
 
     The class should inherit from :class:`isaaclab.assets.asset_base.AssetBase`.

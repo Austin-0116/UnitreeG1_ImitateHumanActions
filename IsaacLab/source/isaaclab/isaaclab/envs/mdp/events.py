@@ -16,24 +16,27 @@ from __future__ import annotations
 
 import logging
 import math
-from types import ModuleType
+import re
 from typing import TYPE_CHECKING, Literal
 
 import torch
 
-from ... import sim as sim_utils
-from ...managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
-from ...utils import math as math_utils
+import carb
+import omni.physics.tensors.impl.api as physx
+from isaacsim.core.utils.extensions import enable_extension
+from pxr import Gf, Sdf, UsdGeom, Vt
+
+import isaaclab.sim as sim_utils
+import isaaclab.utils.math as math_utils
+from isaaclab.actuators import ImplicitActuator
+from isaaclab.assets import Articulation, DeformableObject, RigidObject
+from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
+from isaaclab.sim.utils.stage import get_current_stage
+from isaaclab.terrains import TerrainImporter
+from isaaclab.utils.version import compare_versions, get_isaac_sim_version
 
 if TYPE_CHECKING:
-    from isaaclab_isaacsim.assets import DeformableObject
-
-    from omni.replicator.core.scripts.utils.rng import ReplicatorRNG
-    from pxr import Usd
-
-    from ...assets import Articulation, RigidObject
-    from ...terrains import TerrainImporter
-    from .. import ManagerBasedEnv
+    from isaaclab.envs import ManagerBasedEnv
 
 # import logger
 logger = logging.getLogger(__name__)
@@ -41,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 def randomize_rigid_body_scale(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice | None,
+    env_ids: torch.Tensor | None,
     scale_range: tuple[float, float] | dict[str, tuple[float, float]],
     asset_cfg: SceneEntityCfg,
     relative_child_path: str | None = None,
@@ -64,25 +67,24 @@ def randomize_rigid_body_scale(
     .. attention::
         Since this function modifies USD properties that are parsed by the physics engine once the simulation
         starts, the term should only be used before the simulation starts playing. This corresponds to the
-        event mode named "prestartup". Using it at simulation time may lead to unpredictable behaviors.
+        event mode named "usd". Using it at simulation time, may lead to unpredictable behaviors.
 
     .. note::
-        In scenes with multiple environments, physics replication does not parse independent USD scale
-        overrides. Declare size variants with :class:`~isaaclab.sim.MultiAssetSpawnerCfg` and select
-        world compositions with :class:`~isaaclab.cloner.CloneCfg.clone_combinations` when needed.
+        When randomizing the scale of individual assets, please make sure to set
+        :attr:`isaaclab.scene.InteractiveSceneCfg.replicate_physics` to False. This ensures that physics
+        parser will parse the individual asset properties separately.
     """
     # check if sim is running
     if env.sim.is_playing():
         raise RuntimeError(
             "Randomizing scale while simulation is running leads to unpredictable behaviors."
-            " Please ensure that the event term is called before the simulation starts by using the 'prestartup' mode."
+            " Please ensure that the event term is called before the simulation starts by using the 'usd' mode."
         )
 
-    from ...assets import BaseArticulation  # noqa: PLC0415
-
+    # extract the used quantities (to enable type-hinting)
     asset: RigidObject = env.scene[asset_cfg.name]
 
-    if isinstance(asset, BaseArticulation):
+    if isinstance(asset, Articulation):
         raise ValueError(
             "Scaling an articulation randomly is not supported, as it affects joint attributes and can cause"
             " unexpected behavior. To achieve different scales, we recommend generating separate USD files for"
@@ -92,22 +94,16 @@ def randomize_rigid_body_scale(
 
     # resolve environment ids
     if env_ids is None:
-        env_ids = range(env.scene.num_envs)
-    elif isinstance(env_ids, slice):
-        env_ids = range(env.scene.num_envs)[env_ids]
+        env_ids = torch.arange(env.scene.num_envs, device="cpu")
     else:
         env_ids = env_ids.cpu()
 
-    prim_paths = sim_utils.find_matching_prim_paths(asset.cfg.prim_path)
-    if len(prim_paths) > 1:
-        raise RuntimeError(
-            "Per-environment rigid-body scale randomization is unsupported with replicated physics. "
-            "Declare size variants with MultiAssetSpawnerCfg instead."
-        )
-
     # acquire stage
-    stage = env.sim.stage
+    stage = get_current_stage()
+    # resolve prim paths for spawning and cloning
+    prim_paths = sim_utils.find_matching_prim_paths(asset.cfg.prim_path)
 
+    # sample scale values
     if isinstance(scale_range, dict):
         range_list = [scale_range.get(key, (1.0, 1.0)) for key in ["x", "y", "z"]]
         ranges = torch.tensor(range_list, device="cpu")
@@ -125,16 +121,17 @@ def randomize_rigid_body_scale(
     elif not relative_child_path.startswith("/"):
         relative_child_path = "/" + relative_child_path
 
-    # use sdf changeblock for faster processing of USD properties (local: pxr only available with Kit)
-    from pxr import Gf, Sdf, UsdGeom, Vt  # noqa: PLC0415
-
+    # use sdf changeblock for faster processing of USD properties
     with Sdf.ChangeBlock():
         for i, env_id in enumerate(env_ids):
             # path to prim to randomize
             prim_path = prim_paths[env_id] + relative_child_path
+            # spawn single instance
             prim_spec = Sdf.CreatePrimInLayer(stage.GetRootLayer(), prim_path)
 
+            # get the attribute to randomize
             scale_spec = prim_spec.GetAttributeAtPath(prim_path + ".xformOp:scale")
+            # if the scale attribute does not exist, create it
             has_scale_attr = scale_spec is not None
             if not has_scale_attr:
                 scale_spec = Sdf.AttributeSpec(prim_spec, prim_path + ".xformOp:scale", Sdf.ValueTypeNames.Double3)
@@ -159,99 +156,131 @@ class randomize_rigid_body_material(ManagerTermBase):
     """Randomize the physics materials on all geometries of the asset.
 
     This function creates a set of physics materials with random static friction, dynamic friction, and restitution
-    values and assigns them to the geometries of the asset.
+    values. The number of materials is specified by ``num_buckets``. The materials are generated by sampling
+    uniform random values from the given ranges.
 
-    For articulations, :attr:`SceneEntityCfg.body_ids` selects bodies in public articulation order. The backend
-    implementations convert those IDs to backend shape ranges; callers must not pre-swizzle body IDs.
-
-    The active backend determines how materials are sampled and assigned:
-
-    - **PhysX**: Uses the 3-tuple material format (static_friction, dynamic_friction, restitution)
-      with bucket-based assignment (limited to 64000 unique materials). Applied via the PhysX
-      tensor API (``root_view.set_material_properties``).
-    - **Newton**: Samples friction (mu) and restitution continuously per shape (no bucket
-      limitation). Newton uses a single friction coefficient, so ``dynamic_friction_range``
-      and ``num_buckets`` are ignored. Applied directly to Newton's view-level bindings. The
-      Kamino solver shares contact materials across shapes and environments, so it instead
-      samples one value per build-time material group and broadcasts it to every environment.
-    - **OVPhysX**: Runs the PhysX solver, so the same 3-tuple, bucket-based assignment is used,
-      written through the :class:`~isaaclab_ov.sim.views.OvPhysxView` on the per-shape
-      ``shape_friction_and_restitution`` binding. Articulation body subsets are addressed through
-      rigid-body material bindings for the selected links.
+    The material properties are then assigned to the geometries of the asset. The assignment is done by
+    creating a random integer tensor of shape  (num_instances, max_num_shapes) where ``num_instances``
+    is the number of assets spawned and ``max_num_shapes`` is the maximum number of shapes in the asset (over
+    all bodies). The integer values are used as indices to select the material properties from the
+    material buckets.
 
     If the flag ``make_consistent`` is set to ``True``, the dynamic friction is set to be less than or equal to
-    the static friction (PhysX and OVPhysX only). This obeys the physics constraint on friction values.
-
-    On PhysX and OVPhysX, compliant-contact stiffness stored as negative native restitution is
-    preserved. Restitution samples apply only to non-compliant shapes; friction is randomized for both.
-
-    ``contact_stiffness_range`` [N/m] (kp; Newton ke) and ``contact_damping_range`` [N*s/m]
-    (kd) default to ``None`` and preserve current gains. Stiffness must be positive: zero
-    means rigid contact on PhysX and zero spring stiffness on Newton. Use a custom event
-    for engine-specific zero stiffness. Gains use force-based units and affect Newton
-    solvers that consume ke/kd; OVPhysX runtime gain updates are unsupported.
+    the static friction. This obeys the physics constraint on friction values. However, it may not always be
+    essential for the application. Thus, the flag is set to ``False`` by default.
 
     .. attention::
-        On PhysX, this function uses CPU tensors to assign the material properties. It is recommended to
-        use this function only during the initialization of the environment.
+        This function uses CPU tensors to assign the material properties. It is recommended to use this function
+        only during the initialization of the environment. Otherwise, it may lead to a significant performance
+        overhead.
 
     .. note::
         PhysX only allows 64000 unique physics materials in the scene. If the number of materials exceeds this
         limit, the simulation will crash. Due to this reason, we sample the materials only once during initialization.
         Afterwards, these materials are randomly assigned to the geometries of the asset.
-
     """
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
-        """Initialize the implementation for the active physics backend.
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        """Initialize the term.
 
         Args:
-            cfg: Event configuration.
-            env: Environment owning this term.
+            cfg: The configuration of the event term.
+            env: The environment instance.
+
+        Raises:
+            ValueError: If the asset is not a RigidObject or an Articulation.
         """
         super().__init__(cfg, env)
+
+        # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
         self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
 
-        from ...assets import BaseArticulation, BaseRigidObject  # noqa: PLC0415
-
-        if not isinstance(self.asset, (BaseRigidObject, BaseArticulation)):
+        if not isinstance(self.asset, (RigidObject, Articulation)):
             raise ValueError(
                 f"Randomization term 'randomize_rigid_body_material' not supported for asset: '{self.asset_cfg.name}'"
                 f" with type: '{type(self.asset)}'."
             )
 
-        stiffness = cfg.params.get("contact_stiffness_range")
-        if stiffness is not None and stiffness[0] <= 0:
-            raise ValueError(
-                "Contact stiffness must be positive: zero means rigid contact on PhysX and zero spring stiffness "
-                "on Newton. Use a custom event for engine-specific zero stiffness."
-            )
-        self._impl = _get_backend_events(env).randomize_rigid_body_material(cfg, env)
+        # obtain number of shapes per body (needed for indexing the material properties correctly)
+        # note: this is a workaround since the Articulation does not provide a direct way to obtain the number of shapes
+        #  per body. We use the physics simulation view to obtain the number of shapes per body.
+        if isinstance(self.asset, Articulation) and self.asset_cfg.body_ids != slice(None):
+            self.num_shapes_per_body = []
+            for link_path in self.asset.root_physx_view.link_paths[0]:
+                link_physx_view = self.asset._physics_sim_view.create_rigid_body_view(link_path)  # type: ignore
+                self.num_shapes_per_body.append(link_physx_view.max_shapes)
+            # ensure the parsing is correct
+            num_shapes = sum(self.num_shapes_per_body)
+            expected_shapes = self.asset.root_physx_view.max_shapes
+            if num_shapes != expected_shapes:
+                raise ValueError(
+                    "Randomization term 'randomize_rigid_body_material' failed to parse the number of shapes per body."
+                    f" Expected total shapes: {expected_shapes}, but got: {num_shapes}."
+                )
+        else:
+            # in this case, we don't need to do special indexing
+            self.num_shapes_per_body = None
+
+        # obtain parameters for sampling friction and restitution values
+        static_friction_range = cfg.params.get("static_friction_range", (1.0, 1.0))
+        dynamic_friction_range = cfg.params.get("dynamic_friction_range", (1.0, 1.0))
+        restitution_range = cfg.params.get("restitution_range", (0.0, 0.0))
+        num_buckets = int(cfg.params.get("num_buckets", 1))
+
+        # sample material properties from the given ranges
+        # note: we only sample the materials once during initialization
+        #   afterwards these are randomly assigned to the geometries of the asset
+        range_list = [static_friction_range, dynamic_friction_range, restitution_range]
+        ranges = torch.tensor(range_list, device="cpu")
+        self.material_buckets = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (num_buckets, 3), device="cpu")
+
+        # ensure dynamic friction is always less than static friction
+        make_consistent = cfg.params.get("make_consistent", False)
+        if make_consistent:
+            self.material_buckets[:, 1] = torch.min(self.material_buckets[:, 0], self.material_buckets[:, 1])
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
+        env_ids: torch.Tensor | None,
         static_friction_range: tuple[float, float],
         dynamic_friction_range: tuple[float, float],
         restitution_range: tuple[float, float],
         num_buckets: int,
         asset_cfg: SceneEntityCfg,
         make_consistent: bool = False,
-        contact_stiffness_range: tuple[float, float] | None = None,
-        contact_damping_range: tuple[float, float] | None = None,
-    ) -> None:
-        self._impl(
-            env,
-            env_ids,
-            static_friction_range,
-            dynamic_friction_range,
-            restitution_range,
-            num_buckets,
-            asset_cfg,
-            make_consistent,
-        )
+    ):
+        # resolve environment ids
+        if env_ids is None:
+            env_ids = torch.arange(env.scene.num_envs, device="cpu")
+        else:
+            env_ids = env_ids.cpu()
+
+        # randomly assign material IDs to the geometries
+        total_num_shapes = self.asset.root_physx_view.max_shapes
+        bucket_ids = torch.randint(0, num_buckets, (len(env_ids), total_num_shapes), device="cpu")
+        material_samples = self.material_buckets[bucket_ids]
+
+        # retrieve material buffer from the physics simulation
+        materials = self.asset.root_physx_view.get_material_properties()
+
+        # update material buffer with new samples
+        if self.num_shapes_per_body is not None:
+            # sample material properties from the given ranges
+            for body_id in self.asset_cfg.body_ids:
+                # obtain indices of shapes for the body
+                start_idx = sum(self.num_shapes_per_body[:body_id])
+                end_idx = start_idx + self.num_shapes_per_body[body_id]
+                # assign the new materials
+                # material samples are of shape: num_env_ids x total_num_shapes x 3
+                materials[env_ids, start_idx:end_idx] = material_samples[:, start_idx:end_idx]
+        else:
+            # assign all the materials
+            materials[env_ids] = material_samples[:]
+
+        # apply to simulation
+        self.asset.root_physx_view.set_material_properties(materials, env_ids)
 
 
 class randomize_rigid_body_mass(ManagerTermBase):
@@ -279,29 +308,38 @@ class randomize_rigid_body_mass(ManagerTermBase):
             env: The environment instance.
 
         Raises:
-            TypeError: If distribution parameters are not a pair of numbers.
-            ValueError: If the operation or distribution is unsupported, parameters are non-finite,
-                bounds or standard deviation are invalid, or scale sign constraints are violated.
+            TypeError: If `params` is not a tuple of two numbers.
+            ValueError: If the operation is not supported.
+            ValueError: If the lower bound is negative or zero when not allowed.
+            ValueError: If the upper bound is less than the lower bound.
         """
         super().__init__(cfg, env)
 
+        # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
         self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-        _validate_randomization_params(cfg, "mass_distribution_params", allow_zero=False)
-        if cfg.params["min_mass"] is not None:
-            if cfg.params["min_mass"] < 1e-6:
+        # check for valid operation
+        if cfg.params["operation"] == "scale":
+            if "mass_distribution_params" in cfg.params:
+                _validate_scale_range(
+                    cfg.params["mass_distribution_params"], "mass_distribution_params", allow_zero=False
+                )
+        elif cfg.params["operation"] not in ("abs", "add"):
+            raise ValueError(
+                "Randomization term 'randomize_rigid_body_mass' does not support operation:"
+                f" '{cfg.params['operation']}'."
+            )
+        if cfg.params.get("min_mass") is not None:
+            if cfg.params.get("min_mass") < 1e-6:
                 raise ValueError(
                     "Randomization term 'randomize_rigid_body_mass' does not support 'min_mass' less than 1e-6 to avoid"
                     " physics errors."
                 )
 
-        self.default_mass = None
-        self.default_inertia = None
-
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
+        env_ids: torch.Tensor | None,
         asset_cfg: SceneEntityCfg,
         mass_distribution_params: tuple[float, float],
         operation: Literal["add", "scale", "abs"],
@@ -309,25 +347,25 @@ class randomize_rigid_body_mass(ManagerTermBase):
         recompute_inertia: bool = True,
         min_mass: float = 1e-6,
     ):
-        if self.default_mass is None:
-            self.default_mass = self.asset.data.body_mass.torch.clone()
-        if self.default_inertia is None:
-            self.default_inertia = self.asset.data.body_inertia.torch.clone()
         # resolve environment ids
         if env_ids is None:
-            env_ids = slice(None)
+            env_ids = torch.arange(env.scene.num_envs, device="cpu")
+        else:
+            env_ids = env_ids.cpu()
+
         # resolve body indices
-        body_ids = self.asset_cfg.body_ids
-        # index rows and columns jointly only when both are tensors; with a slice the result is already 2D
-        env_rows = env_ids[:, None] if not isinstance(env_ids, slice) and not isinstance(body_ids, slice) else env_ids
+        if self.asset_cfg.body_ids == slice(None):
+            body_ids = torch.arange(self.asset.num_bodies, dtype=torch.int, device="cpu")
+        else:
+            body_ids = torch.tensor(self.asset_cfg.body_ids, dtype=torch.int, device="cpu")
 
         # get the current masses of the bodies (num_assets, num_bodies)
-        masses = self.asset.data.body_mass.torch.clone()
+        masses = self.asset.root_physx_view.get_masses()
 
         # apply randomization on default values
         # this is to make sure when calling the function multiple times, the randomization is applied on the
         # default values and not the previously randomized values
-        masses[env_rows, body_ids] = self.default_mass[env_rows, body_ids].clone()
+        masses[env_ids[:, None], body_ids] = self.asset.data.default_mass[env_ids[:, None], body_ids].clone()
 
         # sample from the given range
         # note: we modify the masses in-place for all environments
@@ -338,312 +376,166 @@ class randomize_rigid_body_mass(ManagerTermBase):
         masses = torch.clamp(masses, min=min_mass)  # ensure masses are positive
 
         # set the mass into the physics simulation
-        # note: backends expect partial data of shape (len(env_ids), len(body_ids))
-        self.asset.set_masses_index(masses=masses[env_rows, body_ids], body_ids=body_ids, env_ids=env_ids)
+        self.asset.root_physx_view.set_masses(masses, env_ids)
 
         # recompute inertia tensors if needed
         if recompute_inertia:
             # compute the ratios of the new masses to the initial masses
-            ratios = masses[env_rows, body_ids] / self.default_mass[env_rows, body_ids]
+            ratios = masses[env_ids[:, None], body_ids] / self.asset.data.default_mass[env_ids[:, None], body_ids]
             # scale the inertia tensors by the the ratios
             # since mass randomization is done on default values, we can use the default inertia tensors
-            inertias = self.asset.data.body_inertia.torch.clone()
-            # inertia has shape: (num_envs, num_bodies, 9) for all assets
-            inertias[env_rows, body_ids] = self.default_inertia[env_rows, body_ids] * ratios[..., None]
+            inertias = self.asset.root_physx_view.get_inertias()
+            if isinstance(self.asset, Articulation):
+                # inertia has shape: (num_envs, num_bodies, 9) for articulation
+                inertias[env_ids[:, None], body_ids] = (
+                    self.asset.data.default_inertia[env_ids[:, None], body_ids] * ratios[..., None]
+                )
+            else:
+                # inertia has shape: (num_envs, 9) for rigid object
+                inertias[env_ids] = self.asset.data.default_inertia[env_ids] * ratios
             # set the inertia tensors into the physics simulation
-            # note: backends expect partial data of shape (len(env_ids), len(body_ids), 9)
-            self.asset.set_inertias_index(inertias=inertias[env_rows, body_ids], body_ids=body_ids, env_ids=env_ids)
+            self.asset.root_physx_view.set_inertias(inertias, env_ids)
 
 
-class randomize_rigid_body_inertia(ManagerTermBase):
-    """Randomize the inertia tensor of rigid bodies by adding, scaling, or setting values.
-
-    This function modifies body inertia tensors independently of mass. The inertia tensor
-    is a 3x3 symmetric matrix stored as 9 elements: ``[Ixx, Ixy, Ixz, Iyx, Iyy, Iyz, Izx, Izy, Izz]``.
-
-    Two modes are supported via the :attr:`diagonal_only` parameter:
-
-    - **diagonal_only=True** (default): Only modifies diagonal elements (Ixx, Iyy, Izz at
-      indices 0, 4, 8). This is useful for adding numerical stability (armature/regularization)
-      without changing rotational coupling between axes. The diagonal elements represent
-      resistance to rotation about each principal axis.
-
-    - **diagonal_only=False**: Modifies all 9 elements of the inertia tensor. This can
-      simulate manufacturing variations or asymmetric mass distributions. Off-diagonal
-      elements represent coupling between rotations about different axes.
-
-    .. note::
-        Unlike :class:`randomize_rigid_body_mass` which recomputes inertia based on mass
-        ratios, this function modifies inertia directly without affecting mass.
-    """
-
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
-        """Initialize the term.
-
-        Args:
-            cfg: The configuration of the event term.
-            env: The environment instance.
-
-        Raises:
-            TypeError: If distribution parameters are not a pair of numbers.
-            ValueError: If the operation or distribution is unsupported, parameters are non-finite,
-                bounds or standard deviation are invalid, or scale sign constraints are violated.
-        """
-        from ...assets import BaseArticulation, BaseRigidObject, BaseRigidObjectCollection
-
-        super().__init__(cfg, env)
-
-        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-
-        if not isinstance(self.asset, (BaseRigidObject, BaseArticulation, BaseRigidObjectCollection)):
-            raise ValueError(
-                f"Randomization term 'randomize_rigid_body_inertia' not supported for asset: '{self.asset_cfg.name}'"
-                f" with type: '{type(self.asset)}'."
-            )
-
-        _validate_randomization_params(cfg, "inertia_distribution_params", allow_zero=False)
-
-        self.default_inertia = None
-        # cache inertia indices: diagonal (0, 4, 8) for regularization, or all elements
-        diagonal_only = cfg.params["diagonal_only"]
-        self._inertia_idx = torch.tensor([0, 4, 8], device=self.asset.device) if diagonal_only else slice(None)
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
-        asset_cfg: SceneEntityCfg,
-        inertia_distribution_params: tuple[float, float],
-        operation: Literal["add", "scale", "abs"] = "add",
-        distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
-        diagonal_only: bool = True,
-    ):
-        """Randomize body inertia tensors.
-
-        Args:
-            env: The environment instance.
-            env_ids: The environment indices to randomize. If None, all environments are randomized.
-            asset_cfg: The asset configuration specifying the asset and body names.
-            inertia_distribution_params: ``(mean, std)`` for Gaussian sampling, or ``(low, high)``
-                for uniform and log-uniform sampling of inertia modification values.
-            operation: The operation to apply. Options: ``"add"``, ``"scale"``, ``"abs"``.
-                Defaults to ``"add"`` which is typical for regularization/armature.
-            distribution: The distribution to sample from. Options: ``"uniform"``,
-                ``"log_uniform"``, ``"gaussian"``. Defaults to ``"uniform"``.
-            diagonal_only: If True, only modify diagonal elements (Ixx, Iyy, Izz) for
-                numerical stability. If False, modify all 9 elements. Defaults to True.
-        """
-        # store default inertia on first call for repeatable randomization
-        if self.default_inertia is None:
-            self.default_inertia = self.asset.data.body_inertia.torch.clone()
-
-        # resolve environment ids
-        if env_ids is None:
-            env_ids = slice(None)
-        # resolve body indices
-        body_ids = self.asset_cfg.body_ids
-        # index rows and columns jointly only when both are tensors; with a slice the result is already 2D
-        env_rows = env_ids[:, None] if not isinstance(env_ids, slice) and not isinstance(body_ids, slice) else env_ids
-
-        # get default inertias for affected envs/bodies (advanced indexing creates a copy)
-        # shape: (len(env_ids), len(body_ids), 9)
-        inertias = self.default_inertia[env_rows, body_ids]
-
-        # resolve the distribution function
-        if distribution == "uniform":
-            dist_fn = math_utils.sample_uniform
-        elif distribution == "log_uniform":
-            dist_fn = math_utils.sample_log_uniform
-        elif distribution == "gaussian":
-            dist_fn = math_utils.sample_gaussian
-        else:
-            raise NotImplementedError(
-                f"Unknown distribution: '{distribution}' for inertia randomization."
-                " Please use 'uniform', 'log_uniform', or 'gaussian'."
-            )
-
-        # sample random values once per (env, body) - shape: (len(env_ids), len(body_ids))
-        random_values = dist_fn(*inertia_distribution_params, inertias.shape[:2], device=self.asset.device)
-
-        # apply the operation with the SAME random value per body
-        if operation == "add":
-            inertias[:, :, self._inertia_idx] += random_values[..., None]
-        elif operation == "scale":
-            inertias[:, :, self._inertia_idx] *= random_values[..., None]
-        elif operation == "abs":
-            inertias[:, :, self._inertia_idx] = random_values[..., None]
-
-        self.asset.set_inertias_index(inertias=inertias, body_ids=body_ids, env_ids=env_ids)
-
-
-class randomize_rigid_body_com(ManagerTermBase):
+def randomize_rigid_body_com(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    com_range: dict[str, tuple[float, float]],
+    asset_cfg: SceneEntityCfg,
+):
     """Randomize the center of mass (CoM) of rigid bodies by adding a random value sampled from the given ranges.
 
-    This class tracks the original CoM values and randomizes from those defaults on each call,
-    ensuring repeatable randomization across resets.
-
-    The CoM pose (position and quaternion) is passed to ``set_coms_index``; backends that model the CoM as a
-    position only (Newton) ignore the orientation.
-
     .. note::
-        On Newton (MuJoCo Warp), runtime CoM changes may cause simulation instability because
-        ``notify_model_changed(BODY_INERTIAL_PROPERTIES)`` does not fully recompute the mass matrix after
-        ``body_ipos`` changes. Use with caution until this is fixed upstream.
+        This function uses CPU tensors to assign the CoM. It is recommended to use this function
+        only during the initialization of the environment.
     """
+    # extract the used quantities (to enable type-hinting)
+    asset: Articulation = env.scene[asset_cfg.name]
+    # resolve environment ids
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device="cpu")
+    else:
+        env_ids = env_ids.cpu()
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
-        """Initialize the term.
+    # resolve body indices
+    if asset_cfg.body_ids == slice(None):
+        body_ids = torch.arange(asset.num_bodies, dtype=torch.int, device="cpu")
+    else:
+        body_ids = torch.tensor(asset_cfg.body_ids, dtype=torch.int, device="cpu")
 
-        Args:
-            cfg: The configuration of the event term.
-            env: The environment instance.
-        """
-        super().__init__(cfg, env)
+    # sample random CoM values
+    range_list = [com_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]]
+    ranges = torch.tensor(range_list, device="cpu")
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 3), device="cpu").unsqueeze(1)
 
-        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-        self.default_com = None
+    # get the current com of the bodies (num_assets, num_bodies)
+    coms = asset.root_physx_view.get_coms().clone()
 
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
-        com_range: dict[str, tuple[float, float]],
-        asset_cfg: SceneEntityCfg,
-    ):
-        # store default CoM on first call for repeatable randomization
-        if self.default_com is None:
-            self.default_com = self.asset.data.body_com_pose_b.torch.clone()
+    # Randomize the com in range
+    coms[env_ids[:, None], body_ids, :3] += rand_samples
 
-        # resolve environment ids
-        if env_ids is None:
-            env_ids = slice(None)
-        # resolve body indices
-        body_ids = self.asset_cfg.body_ids
-        # index rows and columns jointly only when both are tensors; with a slice the result is already 2D
-        env_rows = env_ids[:, None] if not isinstance(env_ids, slice) and not isinstance(body_ids, slice) else env_ids
-
-        # sample random CoM values
-        num_envs = len(range(env.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
-        rand_samples = math_utils.sample_uniform_from_ranges(
-            com_range, ("x", "y", "z"), num_envs, device=self.asset.device
-        ).unsqueeze(1)
-
-        # start from defaults and add random offsets
-        coms = self.default_com.clone()
-        coms[env_rows, body_ids, :3] += rand_samples
-
-        # note: pass partial data of shape (num_envs, len(body_ids), ...) to match the API
-        self.asset.set_coms_index(coms=coms[env_rows, body_ids], body_ids=body_ids, env_ids=env_ids)
+    # Set the new coms
+    asset.root_physx_view.set_coms(coms, env_ids)
 
 
-class randomize_rigid_body_collider_offsets(ManagerTermBase):
-    """Randomize the collider parameters of rigid bodies by setting random values.
+def randomize_rigid_body_collider_offsets(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg,
+    rest_offset_distribution_params: tuple[float, float] | None = None,
+    contact_offset_distribution_params: tuple[float, float] | None = None,
+    distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
+):
+    """Randomize the collider parameters of rigid bodies in an asset by adding, scaling, or setting random values.
 
     This function allows randomizing the collider parameters of the asset, such as rest and contact offsets.
-    These correspond to the physics engine collider properties that affect collision checking.
+    These correspond to the physics engine collider properties that affect the collision checking.
 
-    The active backend determines how offsets are written:
+    The function samples random values from the given distribution parameters and applies the operation to
+    the collider properties. It then sets the values into the physics simulation. If the distribution parameters
+    are not provided for a particular property, the function does not modify the property.
 
-    - **PhysX**: Uses rest offset and contact offset directly via the PhysX tensor API
-      (``root_view.set_rest_offsets`` / ``root_view.set_contact_offsets``).
-    - **OVPhysX**: Uses rest offset and contact offset directly, written per collision shape
-      through the asset's :class:`~isaaclab_ov.sim.views.OvPhysxView`.
-    - **Newton**: Maps PhysX concepts to Newton's geometry properties. PhysX ``rest_offset``
-      maps to Newton ``shape_margin``, and PhysX ``contact_offset`` is converted to Newton
-      ``shape_gap`` via ``gap = contact_offset - margin``.
-
-    The function samples random values from the given distribution parameters and applies them
-    as absolute values to the collider properties. If the distribution parameters are not
-    provided for a particular property, the function does not modify it.
+    Currently, the distribution parameters are applied as absolute values.
 
     .. tip::
-        This function uses CPU tensors (PhysX, OVPhysX) or GPU tensors (Newton) to assign the collision
-        properties. It is recommended to use this function only during the initialization of
-        the environment.
-
+        This function uses CPU tensors to assign the collision properties. It is recommended to use this function
+        only during the initialization of the environment.
     """
+    # extract the used quantities (to enable type-hinting)
+    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
-        """Initialize the implementation for the active physics backend.
+    # resolve environment ids
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device="cpu")
 
-        Args:
-            cfg: Event configuration.
-            env: Environment owning this term.
-        """
-        super().__init__(cfg, env)
-        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-
-        from ...assets import BaseArticulation, BaseRigidObject  # noqa: PLC0415
-
-        if not isinstance(self.asset, (BaseRigidObject, BaseArticulation)):
-            raise ValueError(
-                f"Randomization term 'randomize_rigid_body_collider_offsets' not supported for asset:"
-                f" '{self.asset_cfg.name}' with type: '{type(self.asset)}'."
-            )
-
-        self._impl = _get_backend_events(env).randomize_rigid_body_collider_offsets(cfg, env)
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
-        asset_cfg: SceneEntityCfg,
-        rest_offset_distribution_params: tuple[float, float] | None = None,
-        contact_offset_distribution_params: tuple[float, float] | None = None,
-        distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
-    ) -> None:
-        self._impl(
-            env,
-            env_ids,
-            asset_cfg,
+    # sample collider properties from the given ranges and set into the physics simulation
+    # -- rest offsets
+    if rest_offset_distribution_params is not None:
+        rest_offset = asset.root_physx_view.get_rest_offsets().clone()
+        rest_offset = _randomize_prop_by_op(
+            rest_offset,
             rest_offset_distribution_params,
-            contact_offset_distribution_params,
-            distribution,
+            None,
+            slice(None),
+            operation="abs",
+            distribution=distribution,
         )
+        asset.root_physx_view.set_rest_offsets(rest_offset, env_ids.cpu())
+    # -- contact offsets
+    if contact_offset_distribution_params is not None:
+        contact_offset = asset.root_physx_view.get_contact_offsets().clone()
+        contact_offset = _randomize_prop_by_op(
+            contact_offset,
+            contact_offset_distribution_params,
+            None,
+            slice(None),
+            operation="abs",
+            distribution=distribution,
+        )
+        asset.root_physx_view.set_contact_offsets(contact_offset, env_ids.cpu())
 
 
-class randomize_physics_scene_gravity(ManagerTermBase):
+def randomize_physics_scene_gravity(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    gravity_distribution_params: tuple[list[float], list[float]],
+    operation: Literal["add", "scale", "abs"],
+    distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
+):
     """Randomize gravity by adding, scaling, or setting random values.
 
-    The active backend determines whether gravity is shared across environments:
+    This function allows randomizing gravity of the physics scene. The function samples random values from the
+    given distribution parameters and adds, scales, or sets the values into the physics simulation based on the
+    operation.
 
-    - **PhysX**: samples a single gravity vector and sets it scene-wide via the PhysX
-      simulation view.  All environments share the same gravity.
-    - **OvPhysX**: samples a single gravity vector and applies a sealed OvStage control
-      update. All environments share the same gravity.
-    - **Newton**: samples per-environment gravity vectors and writes them in-place to
-      the Newton model's per-world gravity array on GPU.
+    The distribution parameters are lists of two elements each, representing the lower and upper bounds of the
+    distribution for the x, y, and z components of the gravity vector. The function samples random values for each
+    component independently.
 
-    The distribution parameters are tuples of two lists with three floats each,
-    representing the lower and upper bounds for the x, y, and z gravity components [m/s^2].
+    .. attention::
+        This function applied the same gravity for all the environments.
 
-    Args:
-        cfg: The configuration of the event term.
-        env: The environment instance.
+    .. tip::
+        This function uses CPU tensors to assign gravity.
     """
+    # get the current gravity
+    gravity = torch.tensor(env.sim.cfg.gravity, device="cpu").unsqueeze(0)
+    dist_param_0 = torch.tensor(gravity_distribution_params[0], device="cpu")
+    dist_param_1 = torch.tensor(gravity_distribution_params[1], device="cpu")
+    gravity = _randomize_prop_by_op(
+        gravity,
+        (dist_param_0, dist_param_1),
+        None,
+        slice(None),
+        operation=operation,
+        distribution=distribution,
+    )
+    # unbatch the gravity tensor into a list
+    gravity = gravity[0].tolist()
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
-        """Initialize the implementation for the active physics backend.
-
-        Args:
-            cfg: Event configuration.
-            env: Environment owning this term.
-        """
-        super().__init__(cfg, env)
-        self._impl = _get_backend_events(env).randomize_physics_scene_gravity(cfg, env)
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
-        gravity_distribution_params: tuple[list[float], list[float]],
-        operation: Literal["add", "scale", "abs"],
-        distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
-    ) -> None:
-        self._impl(env, env_ids, gravity_distribution_params, operation, distribution)
+    # set the gravity into the physics simulation
+    physics_sim_view: physx.SimulationView = sim_utils.SimulationContext.instance().physics_sim_view
+    physics_sim_view.set_gravity(carb.Float3(*gravity))
 
 
 class randomize_actuator_gains(ManagerTermBase):
@@ -668,164 +560,93 @@ class randomize_actuator_gains(ManagerTermBase):
             env: The environment instance.
 
         Raises:
-            TypeError: If distribution parameters are not a pair of numbers.
-            ValueError: If the operation or distribution is unsupported, parameters are non-finite,
-                bounds or standard deviation are invalid, or scale sign constraints are violated.
+            TypeError: If `params` is not a tuple of two numbers.
+            ValueError: If the operation is not supported.
+            ValueError: If the lower bound is negative or zero when not allowed.
+            ValueError: If the upper bound is less than the lower bound.
         """
         super().__init__(cfg, env)
 
+        # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
         self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-
-        self.default_joint_stiffness = self.asset.data.joint_stiffness.torch.clone()
-        self.default_joint_damping = self.asset.data.joint_damping.torch.clone()
-
-        # Ownership decides the gain source and write path per group: implicit groups are
-        # articulation-owned, Newton-executed groups are controller-owned (their mapping
-        # entries are the Newton actuator objects), and Lab explicit groups own their tensors.
-        from ...actuators import IdealPDActuator  # noqa: PLC0415
-
-        collection = self.asset.actuators
-        self._native_group_names = getattr(collection, "_native_group_names", set())
-        self._gain_actuators = {
-            name: actuator
-            for name, actuator in collection.items()
-            if name in self._native_group_names
-            or getattr(actuator, "is_implicit_model", False)
-            or isinstance(actuator, IdealPDActuator)
-        }
-        group_joint_indices = getattr(collection, "_group_joint_indices", None)
-        self._group_joint_indices = {
-            name: (group_joint_indices[name] if group_joint_indices is not None else actuator.joint_indices)
-            for name, actuator in self._gain_actuators.items()
-        }
-        self.default_actuator_stiffness: dict[str, torch.Tensor] = {}
-        self.default_actuator_damping: dict[str, torch.Tensor] = {}
-        from ...actuators.newton import read_group_parameter  # noqa: PLC0415
-
-        for name, actuator in self._gain_actuators.items():
-            joint_ids = self._group_joint_indices[name]
-            if name in self._native_group_names:
-                stiffness = read_group_parameter(collection, name, "drive", "kp")
-                damping = read_group_parameter(collection, name, "drive", "kd")
-            else:
-                stiffness = actuator.stiffness
-                damping = actuator.damping
-            if not getattr(actuator, "is_implicit_model", False):
-                # Explicit and Newton PD gains replace the zeroed solver gains in the defaults.
-                self.default_joint_stiffness[:, joint_ids] = stiffness
-                self.default_joint_damping[:, joint_ids] = damping
-            self.default_actuator_stiffness[name] = stiffness.clone()
-            self.default_actuator_damping[name] = damping.clone()
-
-        _validate_randomization_params(cfg, "stiffness_distribution_params", allow_zero=False)
-        _validate_randomization_params(cfg, "damping_distribution_params")
+        # check for valid operation
+        if cfg.params["operation"] == "scale":
+            if "stiffness_distribution_params" in cfg.params:
+                _validate_scale_range(
+                    cfg.params["stiffness_distribution_params"], "stiffness_distribution_params", allow_zero=False
+                )
+            if "damping_distribution_params" in cfg.params:
+                _validate_scale_range(cfg.params["damping_distribution_params"], "damping_distribution_params")
+        elif cfg.params["operation"] not in ("abs", "add"):
+            raise ValueError(
+                "Randomization term 'randomize_actuator_gains' does not support operation:"
+                f" '{cfg.params['operation']}'."
+            )
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
+        env_ids: torch.Tensor | None,
         asset_cfg: SceneEntityCfg,
         stiffness_distribution_params: tuple[float, float] | None = None,
         damping_distribution_params: tuple[float, float] | None = None,
         operation: Literal["add", "scale", "abs"] = "abs",
         distribution: Literal["uniform", "log_uniform", "gaussian"] = "uniform",
     ):
-        from ...actuators.newton import write_group_parameter  # noqa: PLC0415
-
         # Resolve environment ids
         if env_ids is None:
-            env_ids = slice(None)
+            env_ids = torch.arange(env.scene.num_envs, device=self.asset.device)
 
         def randomize(data: torch.Tensor, params: tuple[float, float]) -> torch.Tensor:
             return _randomize_prop_by_op(
                 data, params, dim_0_ids=None, dim_1_ids=actuator_indices, operation=operation, distribution=distribution
             )
 
-        for actuator_name, actuator in self._gain_actuators.items():
-            group_joint_indices = self._group_joint_indices[actuator_name]
+        # Loop through actuators and randomize gains
+        for actuator in self.asset.actuators.values():
             if isinstance(self.asset_cfg.joint_ids, slice):
                 # we take all the joints of the actuator
                 actuator_indices = slice(None)
-                if isinstance(group_joint_indices, slice):
+                if isinstance(actuator.joint_indices, slice):
                     global_indices = slice(None)
-                elif isinstance(group_joint_indices, torch.Tensor):
-                    global_indices = group_joint_indices.to(self.asset.device)
+                elif isinstance(actuator.joint_indices, torch.Tensor):
+                    global_indices = actuator.joint_indices.to(self.asset.device)
                 else:
                     raise TypeError("Actuator joint indices must be a slice or a torch.Tensor.")
-            elif isinstance(group_joint_indices, slice):
+            elif isinstance(actuator.joint_indices, slice):
                 # we take the joints defined in the asset config
-                global_indices = actuator_indices = self.asset_cfg.joint_ids
+                global_indices = actuator_indices = torch.tensor(self.asset_cfg.joint_ids, device=self.asset.device)
             else:
                 # we take the intersection of the actuator joints and the asset config joints
-                actuator_joint_indices = group_joint_indices
-                asset_joint_ids = self.asset_cfg.joint_ids
+                actuator_joint_indices = actuator.joint_indices
+                asset_joint_ids = torch.tensor(self.asset_cfg.joint_ids, device=self.asset.device)
                 # the indices of the joints in the actuator that have to be randomized
                 actuator_indices = torch.nonzero(torch.isin(actuator_joint_indices, asset_joint_ids)).view(-1)
                 if len(actuator_indices) == 0:
                     continue
                 # maps actuator indices that have to be randomized to global joint indices
                 global_indices = actuator_joint_indices[actuator_indices]
-            if isinstance(global_indices, slice):
-                writer_joint_ids = torch.arange(self.asset.num_joints, device=self.asset.device, dtype=torch.long)
-            else:
-                writer_joint_ids = global_indices.to(device=self.asset.device, dtype=torch.long)
-            is_native = actuator_name in self._native_group_names
-            # Native group writes are group-targeted: they take positions within the group's joints.
-            group_columns = None if isinstance(actuator_indices, slice) else actuator_indices
             # Randomize stiffness
             if stiffness_distribution_params is not None:
-                if is_native:
-                    # Native gains are controller-owned; randomization always starts from the defaults.
-                    stiffness = self.default_actuator_stiffness[actuator_name][env_ids].clone()
-                else:
-                    stiffness = actuator.stiffness[env_ids].clone()
-                    stiffness[:, actuator_indices] = self.default_actuator_stiffness[actuator_name][env_ids][
-                        :, actuator_indices
-                    ]
+                stiffness = actuator.stiffness[env_ids].clone()
+                stiffness[:, actuator_indices] = self.asset.data.default_joint_stiffness[env_ids][
+                    :, global_indices
+                ].clone()
                 randomize(stiffness, stiffness_distribution_params)
-                if getattr(actuator, "is_implicit_model", False):
-                    self.asset.write_joint_stiffness_to_sim_index(
-                        stiffness=stiffness[:, actuator_indices], joint_ids=writer_joint_ids, env_ids=env_ids
+                actuator.stiffness[env_ids] = stiffness
+                if isinstance(actuator, ImplicitActuator):
+                    self.asset.write_joint_stiffness_to_sim(
+                        stiffness, joint_ids=actuator.joint_indices, env_ids=env_ids
                     )
-                elif is_native:
-                    write_group_parameter(
-                        self.asset.actuators,
-                        actuator_name,
-                        "drive",
-                        "kp",
-                        values=stiffness[:, actuator_indices],
-                        env_ids=env_ids,
-                        joint_ids=group_columns,
-                    )
-                else:
-                    actuator.stiffness[env_ids] = stiffness
             # Randomize damping
             if damping_distribution_params is not None:
-                if is_native:
-                    damping = self.default_actuator_damping[actuator_name][env_ids].clone()
-                else:
-                    damping = actuator.damping[env_ids].clone()
-                    damping[:, actuator_indices] = self.default_actuator_damping[actuator_name][env_ids][
-                        :, actuator_indices
-                    ]
+                damping = actuator.damping[env_ids].clone()
+                damping[:, actuator_indices] = self.asset.data.default_joint_damping[env_ids][:, global_indices].clone()
                 randomize(damping, damping_distribution_params)
-                if getattr(actuator, "is_implicit_model", False):
-                    self.asset.write_joint_damping_to_sim_index(
-                        damping=damping[:, actuator_indices], joint_ids=writer_joint_ids, env_ids=env_ids
-                    )
-                elif is_native:
-                    write_group_parameter(
-                        self.asset.actuators,
-                        actuator_name,
-                        "drive",
-                        "kd",
-                        values=damping[:, actuator_indices],
-                        env_ids=env_ids,
-                        joint_ids=group_columns,
-                    )
-                else:
-                    actuator.damping[env_ids] = damping
+                actuator.damping[env_ids] = damping
+                if isinstance(actuator, ImplicitActuator):
+                    self.asset.write_joint_damping_to_sim(damping, joint_ids=actuator.joint_indices, env_ids=env_ids)
 
 
 class randomize_joint_parameters(ManagerTermBase):
@@ -852,40 +673,32 @@ class randomize_joint_parameters(ManagerTermBase):
             env: The environment instance.
 
         Raises:
-            TypeError: If distribution parameters are not a pair of numbers.
-            ValueError: If the operation or distribution is unsupported, parameters are non-finite,
-                bounds or standard deviation are invalid, or scale sign constraints are violated.
+            TypeError: If `params` is not a tuple of two numbers.
+            ValueError: If the operation is not supported.
+            ValueError: If the lower bound is negative or zero when not allowed.
+            ValueError: If the upper bound is less than the lower bound.
         """
         super().__init__(cfg, env)
 
+        # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: Articulation = env.scene[self.asset_cfg.name]
-
-        # cache default values
-        self.default_joint_friction_coeff = self.asset.data.joint_friction_coeff.torch.clone()
-        self.default_joint_armature = self.asset.data.joint_armature.torch.clone()
-        self.default_joint_pos_limits = self.asset.data.joint_pos_limits.torch.clone()
-        self.default_viscous_joint_friction_coeff = self.asset.data.joint_viscous_friction_coeff.torch.clone()
-        # dynamic friction is only exposed by backends that model it (e.g. not Newton)
-        self.default_dynamic_joint_friction_coeff = None
-        if hasattr(self.asset.data, "joint_dynamic_friction_coeff"):
-            self.default_dynamic_joint_friction_coeff = self.asset.data.joint_dynamic_friction_coeff.torch.clone()
-
-        for name in (
-            "friction_distribution_params",
-            "armature_distribution_params",
-        ):
-            _validate_randomization_params(cfg, name)
-        for name in (
-            "lower_limit_distribution_params",
-            "upper_limit_distribution_params",
-        ):
-            _validate_randomization_params(cfg, name, allow_negative=True)
+        self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
+        # check for valid operation
+        if cfg.params["operation"] == "scale":
+            if "friction_distribution_params" in cfg.params:
+                _validate_scale_range(cfg.params["friction_distribution_params"], "friction_distribution_params")
+            if "armature_distribution_params" in cfg.params:
+                _validate_scale_range(cfg.params["armature_distribution_params"], "armature_distribution_params")
+        elif cfg.params["operation"] not in ("abs", "add"):
+            raise ValueError(
+                "Randomization term 'randomize_fixed_tendon_parameters' does not support operation:"
+                f" '{cfg.params['operation']}'."
+            )
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
+        env_ids: torch.Tensor | None,
         asset_cfg: SceneEntityCfg,
         friction_distribution_params: tuple[float, float] | None = None,
         armature_distribution_params: tuple[float, float] | None = None,
@@ -896,12 +709,15 @@ class randomize_joint_parameters(ManagerTermBase):
     ):
         # resolve environment ids
         if env_ids is None:
-            env_ids = slice(None)
+            env_ids = torch.arange(env.scene.num_envs, device=self.asset.device)
 
         # resolve joint indices
-        joint_ids = self.asset_cfg.joint_ids
+        if self.asset_cfg.joint_ids == slice(None):
+            joint_ids = slice(None)  # for optimization purposes
+        else:
+            joint_ids = torch.tensor(self.asset_cfg.joint_ids, dtype=torch.int, device=self.asset.device)
 
-        if not isinstance(env_ids, slice) and joint_ids != slice(None):
+        if env_ids != slice(None) and joint_ids != slice(None):
             env_ids_for_slice = env_ids[:, None]
         else:
             env_ids_for_slice = env_ids
@@ -910,7 +726,7 @@ class randomize_joint_parameters(ManagerTermBase):
         # joint friction coefficient
         if friction_distribution_params is not None:
             friction_coeff = _randomize_prop_by_op(
-                self.default_joint_friction_coeff.clone(),
+                self.asset.data.default_joint_friction_coeff.clone(),
                 friction_distribution_params,
                 env_ids,
                 joint_ids,
@@ -924,32 +740,43 @@ class randomize_joint_parameters(ManagerTermBase):
             # Always set static friction (indexed once)
             static_friction_coeff = friction_coeff[env_ids_for_slice, joint_ids]
 
-            viscous_friction_coeff = _randomize_prop_by_op(
-                self.default_viscous_joint_friction_coeff.clone(),
-                friction_distribution_params,
-                env_ids,
-                joint_ids,
-                operation=operation,
-                distribution=distribution,
-            )
-            viscous_friction_coeff = torch.clamp(viscous_friction_coeff, min=0.0)
-            viscous_friction_coeff = viscous_friction_coeff[env_ids_for_slice, joint_ids]
-
-            dynamic_friction_coeff = None
-            if self.default_dynamic_joint_friction_coeff is not None:
+            # if isaacsim version is lower than 5.0.0 we can set only the static friction coefficient
+            if get_isaac_sim_version().major >= 5:
+                # Randomize raw tensors
                 dynamic_friction_coeff = _randomize_prop_by_op(
-                    self.default_dynamic_joint_friction_coeff.clone(),
+                    self.asset.data.default_joint_dynamic_friction_coeff.clone(),
                     friction_distribution_params,
                     env_ids,
                     joint_ids,
                     operation=operation,
                     distribution=distribution,
                 )
-                # dynamic friction is non-negative and at most the static friction
-                dynamic_friction_coeff = torch.minimum(torch.clamp(dynamic_friction_coeff, min=0.0), friction_coeff)
-                dynamic_friction_coeff = dynamic_friction_coeff[env_ids_for_slice, joint_ids]
+                viscous_friction_coeff = _randomize_prop_by_op(
+                    self.asset.data.default_joint_viscous_friction_coeff.clone(),
+                    friction_distribution_params,
+                    env_ids,
+                    joint_ids,
+                    operation=operation,
+                    distribution=distribution,
+                )
 
-            self.asset.write_joint_friction_coefficient_to_sim_index(
+                # Clamp to non-negative
+                dynamic_friction_coeff = torch.clamp(dynamic_friction_coeff, min=0.0)
+                viscous_friction_coeff = torch.clamp(viscous_friction_coeff, min=0.0)
+
+                # Ensure dynamic ≤ static (same shape before indexing)
+                dynamic_friction_coeff = torch.minimum(dynamic_friction_coeff, friction_coeff)
+
+                # Index once at the end
+                dynamic_friction_coeff = dynamic_friction_coeff[env_ids_for_slice, joint_ids]
+                viscous_friction_coeff = viscous_friction_coeff[env_ids_for_slice, joint_ids]
+            else:
+                # For versions < 5.0.0, we do not set these values
+                dynamic_friction_coeff = None
+                viscous_friction_coeff = None
+
+            # Single write call for all versions
+            self.asset.write_joint_friction_coefficient_to_sim(
                 joint_friction_coeff=static_friction_coeff,
                 joint_dynamic_friction_coeff=dynamic_friction_coeff,
                 joint_viscous_friction_coeff=viscous_friction_coeff,
@@ -957,9 +784,10 @@ class randomize_joint_parameters(ManagerTermBase):
                 env_ids=env_ids,
             )
 
+        # joint armature
         if armature_distribution_params is not None:
             armature = _randomize_prop_by_op(
-                self.asset.data.default_joint_armature.torch.clone(),
+                self.asset.data.default_joint_armature.clone(),
                 armature_distribution_params,
                 env_ids,
                 joint_ids,
@@ -970,8 +798,9 @@ class randomize_joint_parameters(ManagerTermBase):
                 armature[env_ids_for_slice, joint_ids], joint_ids=joint_ids, env_ids=env_ids
             )
 
+        # joint position limits
         if lower_limit_distribution_params is not None or upper_limit_distribution_params is not None:
-            joint_pos_limits = self.default_joint_pos_limits.clone()
+            joint_pos_limits = self.asset.data.default_joint_pos_limits.clone()
             # -- randomize the lower limits
             if lower_limit_distribution_params is not None:
                 joint_pos_limits[..., 0] = _randomize_prop_by_op(
@@ -1000,8 +829,9 @@ class randomize_joint_parameters(ManagerTermBase):
                     "Randomization term 'randomize_joint_parameters' is setting lower joint limits that are greater"
                     " than upper joint limits. Please check the distribution parameters for the joint position limits."
                 )
-            self.asset.write_joint_position_limit_to_sim_index(
-                limits=joint_pos_limits, joint_ids=joint_ids, env_ids=env_ids, warn_limit_violation=False
+            # set the position limits into the physics simulation
+            self.asset.write_joint_position_limit_to_sim(
+                joint_pos_limits, joint_ids=joint_ids, env_ids=env_ids, warn_limit_violation=False
             )
 
 
@@ -1014,9 +844,6 @@ class randomize_fixed_tendon_parameters(ManagerTermBase):
     The function samples random values from the given distribution parameters and applies the operation to
     the tendon properties. It then sets the values into the physics simulation. If the distribution parameters
     are not provided for a particular property, the function does not modify the property.
-
-    The operation applies to the tendon properties read when the term is created, so repeated calls do not
-    compound and values written afterwards by other code are ignored.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
@@ -1027,44 +854,38 @@ class randomize_fixed_tendon_parameters(ManagerTermBase):
             env: The environment instance.
 
         Raises:
-            TypeError: If distribution parameters are not a pair of numbers.
-            ValueError: If the operation or distribution is unsupported, parameters are non-finite,
-                bounds or standard deviation are invalid, or scale sign constraints are violated.
+            TypeError: If `params` is not a tuple of two numbers.
+            ValueError: If the operation is not supported.
+            ValueError: If the lower bound is negative or zero when not allowed.
+            ValueError: If the upper bound is less than the lower bound.
         """
         super().__init__(cfg, env)
 
+        # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
         self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
-        _validate_randomization_params(cfg, "stiffness_distribution_params", allow_zero=False)
-        for name in (
-            "damping_distribution_params",
-            "limit_stiffness_distribution_params",
-        ):
-            _validate_randomization_params(cfg, name)
-        for name in (
-            "lower_limit_distribution_params",
-            "upper_limit_distribution_params",
-            "rest_length_distribution_params",
-            "offset_distribution_params",
-        ):
-            _validate_randomization_params(cfg, name, allow_negative=True)
-
-        # cache default values
-        self.default_fixed_tendon_stiffness = self.asset.data.fixed_tendon_stiffness.torch.clone()
-        self.default_fixed_tendon_damping = self.asset.data.fixed_tendon_damping.torch.clone()
-        self.default_fixed_tendon_pos_limits = self.asset.data.fixed_tendon_pos_limits.torch.clone()
-        # read only when randomized: Newton raises NotImplementedError for these
-        if cfg.params["limit_stiffness_distribution_params"] is not None:
-            self.default_fixed_tendon_limit_stiffness = self.asset.data.fixed_tendon_limit_stiffness.torch.clone()
-        if cfg.params["rest_length_distribution_params"] is not None:
-            self.default_fixed_tendon_rest_length = self.asset.data.fixed_tendon_rest_length.torch.clone()
-        if cfg.params["offset_distribution_params"] is not None:
-            self.default_fixed_tendon_offset = self.asset.data.fixed_tendon_offset.torch.clone()
+        # check for valid operation
+        if cfg.params["operation"] == "scale":
+            if "stiffness_distribution_params" in cfg.params:
+                _validate_scale_range(
+                    cfg.params["stiffness_distribution_params"], "stiffness_distribution_params", allow_zero=False
+                )
+            if "damping_distribution_params" in cfg.params:
+                _validate_scale_range(cfg.params["damping_distribution_params"], "damping_distribution_params")
+            if "limit_stiffness_distribution_params" in cfg.params:
+                _validate_scale_range(
+                    cfg.params["limit_stiffness_distribution_params"], "limit_stiffness_distribution_params"
+                )
+        elif cfg.params["operation"] not in ("abs", "add"):
+            raise ValueError(
+                "Randomization term 'randomize_fixed_tendon_parameters' does not support operation:"
+                f" '{cfg.params['operation']}'."
+            )
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice | None,
+        env_ids: torch.Tensor | None,
         asset_cfg: SceneEntityCfg,
         stiffness_distribution_params: tuple[float, float] | None = None,
         damping_distribution_params: tuple[float, float] | None = None,
@@ -1078,61 +899,56 @@ class randomize_fixed_tendon_parameters(ManagerTermBase):
     ):
         # resolve environment ids
         if env_ids is None:
-            env_ids = slice(None)
+            env_ids = torch.arange(env.scene.num_envs, device=self.asset.device)
 
         # resolve joint indices
-        tendon_ids = self.asset_cfg.fixed_tendon_ids
-        # index rows and columns jointly only when both are tensors; with a slice the result is already 2D
-        env_ids_for_slice = (
-            env_ids[:, None] if not isinstance(env_ids, slice) and isinstance(tendon_ids, torch.Tensor) else env_ids
-        )
+        if self.asset_cfg.fixed_tendon_ids == slice(None):
+            tendon_ids = slice(None)  # for optimization purposes
+        else:
+            tendon_ids = torch.tensor(self.asset_cfg.fixed_tendon_ids, dtype=torch.int, device=self.asset.device)
 
         # sample tendon properties from the given ranges and set into the physics simulation
         # stiffness
         if stiffness_distribution_params is not None:
             stiffness = _randomize_prop_by_op(
-                self.default_fixed_tendon_stiffness.clone(),
+                self.asset.data.default_fixed_tendon_stiffness.clone(),
                 stiffness_distribution_params,
                 env_ids,
                 tendon_ids,
                 operation=operation,
                 distribution=distribution,
             )
-            self.asset.set_fixed_tendon_stiffness_index(
-                stiffness=stiffness[env_ids_for_slice, tendon_ids], fixed_tendon_ids=tendon_ids, env_ids=env_ids
-            )
+            self.asset.set_fixed_tendon_stiffness(stiffness[env_ids[:, None], tendon_ids], tendon_ids, env_ids)
 
+        # damping
         if damping_distribution_params is not None:
             damping = _randomize_prop_by_op(
-                self.default_fixed_tendon_damping.clone(),
+                self.asset.data.default_fixed_tendon_damping.clone(),
                 damping_distribution_params,
                 env_ids,
                 tendon_ids,
                 operation=operation,
                 distribution=distribution,
             )
-            self.asset.set_fixed_tendon_damping_index(
-                damping=damping[env_ids_for_slice, tendon_ids], fixed_tendon_ids=tendon_ids, env_ids=env_ids
-            )
+            self.asset.set_fixed_tendon_damping(damping[env_ids[:, None], tendon_ids], tendon_ids, env_ids)
 
         # limit stiffness
         if limit_stiffness_distribution_params is not None:
             limit_stiffness = _randomize_prop_by_op(
-                self.default_fixed_tendon_limit_stiffness.clone(),
+                self.asset.data.default_fixed_tendon_limit_stiffness.clone(),
                 limit_stiffness_distribution_params,
                 env_ids,
                 tendon_ids,
                 operation=operation,
                 distribution=distribution,
             )
-            self.asset.set_fixed_tendon_limit_stiffness_index(
-                limit_stiffness=limit_stiffness[env_ids_for_slice, tendon_ids],
-                fixed_tendon_ids=tendon_ids,
-                env_ids=env_ids,
+            self.asset.set_fixed_tendon_limit_stiffness(
+                limit_stiffness[env_ids[:, None], tendon_ids], tendon_ids, env_ids
             )
 
+        # position limits
         if lower_limit_distribution_params is not None or upper_limit_distribution_params is not None:
-            limit = self.default_fixed_tendon_pos_limits.clone()
+            limit = self.asset.data.default_fixed_tendon_pos_limits.clone()
             # -- lower limit
             if lower_limit_distribution_params is not None:
                 limit[..., 0] = _randomize_prop_by_op(
@@ -1155,48 +971,45 @@ class randomize_fixed_tendon_parameters(ManagerTermBase):
                 )
 
             # check if the limits are valid
-            tendon_limits = limit[env_ids_for_slice, tendon_ids]
+            tendon_limits = limit[env_ids[:, None], tendon_ids]
             if (tendon_limits[..., 0] > tendon_limits[..., 1]).any():
                 raise ValueError(
                     "Randomization term 'randomize_fixed_tendon_parameters' is setting lower tendon limits that are"
                     " greater than upper tendon limits."
                 )
-            self.asset.set_fixed_tendon_position_limit_index(
-                limit=tendon_limits, fixed_tendon_ids=tendon_ids, env_ids=env_ids
-            )
+            self.asset.set_fixed_tendon_position_limit(tendon_limits, tendon_ids, env_ids)
 
+        # rest length
         if rest_length_distribution_params is not None:
             rest_length = _randomize_prop_by_op(
-                self.default_fixed_tendon_rest_length.clone(),
+                self.asset.data.default_fixed_tendon_rest_length.clone(),
                 rest_length_distribution_params,
                 env_ids,
                 tendon_ids,
                 operation=operation,
                 distribution=distribution,
             )
-            self.asset.set_fixed_tendon_rest_length_index(
-                rest_length=rest_length[env_ids_for_slice, tendon_ids], fixed_tendon_ids=tendon_ids, env_ids=env_ids
-            )
+            self.asset.set_fixed_tendon_rest_length(rest_length[env_ids[:, None], tendon_ids], tendon_ids, env_ids)
+
         # offset
         if offset_distribution_params is not None:
             offset = _randomize_prop_by_op(
-                self.default_fixed_tendon_offset.clone(),
+                self.asset.data.default_fixed_tendon_offset.clone(),
                 offset_distribution_params,
                 env_ids,
                 tendon_ids,
                 operation=operation,
                 distribution=distribution,
             )
-            self.asset.set_fixed_tendon_offset_index(
-                offset=offset[env_ids_for_slice, tendon_ids], fixed_tendon_ids=tendon_ids, env_ids=env_ids
-            )
+            self.asset.set_fixed_tendon_offset(offset[env_ids[:, None], tendon_ids], tendon_ids, env_ids)
 
-        self.asset.write_fixed_tendon_properties_to_sim_index(env_ids=env_ids)
+        # write the fixed tendon properties into the simulation
+        self.asset.write_fixed_tendon_properties_to_sim(tendon_ids, env_ids)
 
 
 def apply_external_force_torque(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     force_range: tuple[float, float],
     torque_range: tuple[float, float],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1208,25 +1021,21 @@ def apply_external_force_torque(
     applied to the bodies by calling ``asset.set_external_force_and_torque``. The forces and torques are only
     applied when ``asset.write_data_to_sim()`` is called in the environment.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
     # resolve environment ids
     if env_ids is None:
-        env_ids = slice(None)
+        env_ids = torch.arange(env.scene.num_envs, device=asset.device)
     # resolve number of bodies
-    num_bodies = asset.num_bodies if isinstance(asset_cfg.body_ids, slice) else len(asset_cfg.body_ids)
-
-    # Skip force application if the wrench ranges are zero
-    if force_range[0] == 0.0 and force_range[1] == 0.0 and torque_range[0] == 0.0 and torque_range[1] == 0.0:
-        return
+    num_bodies = len(asset_cfg.body_ids) if isinstance(asset_cfg.body_ids, list) else asset.num_bodies
 
     # sample random forces and torques
-    num_envs = len(range(env.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
-    size = (num_envs, num_bodies, 3)
+    size = (len(env_ids), num_bodies, 3)
     forces = math_utils.sample_uniform(*force_range, size, asset.device)
     torques = math_utils.sample_uniform(*torque_range, size, asset.device)
     # set the forces and torques into the buffers
     # note: these are only applied when you call: `asset.write_data_to_sim()`
-    asset.permanent_wrench_composer.set_forces_and_torques_index(
+    asset.permanent_wrench_composer.set_forces_and_torques(
         forces=forces,
         torques=torques,
         body_ids=asset_cfg.body_ids,
@@ -1236,7 +1045,7 @@ def apply_external_force_torque(
 
 def push_by_setting_velocity(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     velocity_range: dict[str, tuple[float, float]],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ):
@@ -1247,69 +1056,69 @@ def push_by_setting_velocity(
 
     The function takes a dictionary of velocity ranges for each axis and rotation. The keys of the dictionary
     are ``x``, ``y``, ``z``, ``roll``, ``pitch``, and ``yaw``. The values are tuples of the form ``(min, max)``.
-    The sampled values are added to the current root velocity. If the dictionary does not contain a key,
-    the velocity along that axis is left unchanged.
+    If the dictionary does not contain a key, the velocity is set to zero for that axis.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
     # velocities
-    vel_w = asset.data.root_vel_w.torch[env_ids]
+    vel_w = asset.data.root_vel_w[env_ids]
     # sample random velocities
-    vel_w += math_utils.sample_uniform_from_ranges(
-        velocity_range, ("x", "y", "z", "roll", "pitch", "yaw"), vel_w.shape[:-1], device=asset.device
-    )
+    range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    vel_w += math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], vel_w.shape, device=asset.device)
     # set the velocities into the physics simulation
-    asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=env_ids)
+    asset.write_root_velocity_to_sim(vel_w, env_ids=env_ids)
 
 
-class reset_root_state_uniform(ManagerTermBase):
+def reset_root_state_uniform(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    pose_range: dict[str, tuple[float, float]],
+    velocity_range: dict[str, tuple[float, float]],
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+):
     """Reset the asset root state to a random position and velocity uniformly within the given ranges.
 
-    This term randomizes the root position and velocity of the asset.
+    This function randomizes the root position and velocity of the asset.
 
     * It samples the root position from the given ranges and adds them to the default root position, before setting
       them into the physics simulation.
     * It samples the root orientation from the given ranges and sets them into the physics simulation.
     * It samples the root velocity from the given ranges and sets them into the physics simulation.
 
-    The term takes a dictionary of pose and velocity ranges for each axis and rotation. The keys of the
+    The function takes a dictionary of pose and velocity ranges for each axis and rotation. The keys of the
     dictionary are ``x``, ``y``, ``z``, ``roll``, ``pitch``, and ``yaw``. The values are tuples of the form
     ``(min, max)``. If the dictionary does not contain a key, the position or velocity is set to zero for that axis.
     """
+    # extract the used quantities (to enable type-hinting)
+    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    # get default root state
+    root_states = asset.data.default_root_state[env_ids].clone()
 
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice,
-        pose_range: dict[str, tuple[float, float]],
-        velocity_range: dict[str, tuple[float, float]],
-        asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    ):
-        asset: RigidObject | Articulation = env.scene[asset_cfg.name]
-        # The selected defaults are read-only; slices need no copy.
-        default_root_pose = asset.data.default_root_pose.torch[env_ids]
-        default_root_vel = asset.data.default_root_vel.torch[env_ids]
+    # poses
+    range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=asset.device)
 
-        rand_samples = math_utils.sample_uniform_from_ranges(
-            pose_range, ("x", "y", "z", "roll", "pitch", "yaw"), default_root_pose.shape[0], device=asset.device
-        )
+    positions = root_states[:, 0:3] + env.scene.env_origins[env_ids] + rand_samples[:, 0:3]
+    orientations_delta = math_utils.quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
+    orientations = math_utils.quat_mul(root_states[:, 3:7], orientations_delta)
+    # velocities
+    range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=asset.device)
 
-        positions = default_root_pose[:, 0:3] + env.scene.env_origins[env_ids] + rand_samples[:, 0:3]
-        orientations_delta = math_utils.quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
-        orientations = math_utils.quat_mul(default_root_pose[:, 3:7], orientations_delta)
-        # velocities
-        rand_samples = math_utils.sample_uniform_from_ranges(
-            velocity_range, ("x", "y", "z", "roll", "pitch", "yaw"), default_root_pose.shape[0], device=asset.device
-        )
+    velocities = root_states[:, 7:13] + rand_samples
 
-        velocities = default_root_vel + rand_samples
-        asset.write_root_pose_to_sim_index(root_pose=torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
-        asset.write_root_velocity_to_sim_index(root_velocity=velocities, env_ids=env_ids)
+    # set into the physics simulation
+    asset.write_root_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
+    asset.write_root_velocity_to_sim(velocities, env_ids=env_ids)
 
 
 def reset_root_state_with_random_orientation(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     pose_range: dict[str, tuple[float, float]],
     velocity_range: dict[str, tuple[float, float]],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1334,34 +1143,34 @@ def reset_root_state_with_random_orientation(
     The values are tuples of the form ``(min, max)``. If the dictionary does not contain a particular key,
     the position is set to zero for that axis.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
     # get default root state
-    default_root_pose = asset.data.default_root_pose.torch[env_ids].clone()
-    default_root_vel = asset.data.default_root_vel.torch[env_ids].clone()
+    root_states = asset.data.default_root_state[env_ids].clone()
 
     # poses
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        pose_range, ("x", "y", "z"), default_root_pose.shape[0], device=asset.device
-    )
+    range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 3), device=asset.device)
 
-    positions = default_root_pose[:, 0:3] + env.scene.env_origins[env_ids] + rand_samples
-    orientations = math_utils.random_orientation(default_root_pose.shape[0], device=asset.device)
+    positions = root_states[:, 0:3] + env.scene.env_origins[env_ids] + rand_samples
+    orientations = math_utils.random_orientation(len(env_ids), device=asset.device)
 
     # velocities
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        velocity_range, ("x", "y", "z", "roll", "pitch", "yaw"), default_root_pose.shape[0], device=asset.device
-    )
+    range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=asset.device)
 
-    velocities = default_root_vel + rand_samples
+    velocities = root_states[:, 7:13] + rand_samples
 
     # set into the physics simulation
-    asset.write_root_pose_to_sim_index(root_pose=torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
-    asset.write_root_velocity_to_sim_index(root_velocity=velocities, env_ids=env_ids)
+    asset.write_root_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
+    asset.write_root_velocity_to_sim(velocities, env_ids=env_ids)
 
 
 def reset_root_state_from_terrain(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     pose_range: dict[str, tuple[float, float]],
     velocity_range: dict[str, tuple[float, float]],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1389,9 +1198,11 @@ def reset_root_state_from_terrain(
     Raises:
         ValueError: If the terrain does not have valid flat patches under the key "init_pos".
     """
+    # access the used quantities (to enable type-hinting)
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
     terrain: TerrainImporter = env.scene.terrain
 
+    # obtain all flat patches corresponding to the valid poses
     valid_positions: torch.Tensor = terrain.flat_patches.get("init_pos")
     if valid_positions is None:
         raise ValueError(
@@ -1399,35 +1210,34 @@ def reset_root_state_from_terrain(
             f" Found: {list(terrain.flat_patches.keys())}"
         )
 
-    num_envs = len(range(env.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
-
     # sample random valid poses
-    ids = torch.randint(0, valid_positions.shape[2], size=(num_envs,), device=env.device)
+    ids = torch.randint(0, valid_positions.shape[2], size=(len(env_ids),), device=env.device)
     positions = valid_positions[terrain.terrain_levels[env_ids], terrain.terrain_types[env_ids], ids]
-    positions += asset.data.default_root_pose.torch[env_ids, :3]
+    positions += asset.data.default_root_state[env_ids, :3]
+
     # sample random orientations
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        pose_range, ("roll", "pitch", "yaw"), num_envs, device=asset.device
-    )
+    range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 3), device=asset.device)
 
     # convert to quaternions
     orientations = math_utils.quat_from_euler_xyz(rand_samples[:, 0], rand_samples[:, 1], rand_samples[:, 2])
 
     # sample random velocities
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        velocity_range, ("x", "y", "z", "roll", "pitch", "yaw"), num_envs, device=asset.device
-    )
+    range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=asset.device)
 
-    velocities = asset.data.default_root_vel.torch[env_ids] + rand_samples
+    velocities = asset.data.default_root_state[env_ids, 7:13] + rand_samples
 
     # set into the physics simulation
-    asset.write_root_pose_to_sim_index(root_pose=torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
-    asset.write_root_velocity_to_sim_index(root_velocity=velocities, env_ids=env_ids)
+    asset.write_root_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
+    asset.write_root_velocity_to_sim(velocities, env_ids=env_ids)
 
 
 def reset_joints_by_scale(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     position_range: tuple[float, float],
     velocity_range: tuple[float, float],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1437,37 +1247,37 @@ def reset_joints_by_scale(
     This function samples random values from the given ranges and scales the default joint positions and velocities
     by these values. The scaled values are then set into the physics simulation.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
 
     # cast env_ids to allow broadcasting
-    if not isinstance(env_ids, slice) and asset_cfg.joint_ids != slice(None):
+    if asset_cfg.joint_ids != slice(None):
         iter_env_ids = env_ids[:, None]
     else:
         iter_env_ids = env_ids
 
     # get default joint state
-    joint_pos = asset.data.default_joint_pos.torch[iter_env_ids, asset_cfg.joint_ids].clone()
-    joint_vel = asset.data.default_joint_vel.torch[iter_env_ids, asset_cfg.joint_ids].clone()
+    joint_pos = asset.data.default_joint_pos[iter_env_ids, asset_cfg.joint_ids].clone()
+    joint_vel = asset.data.default_joint_vel[iter_env_ids, asset_cfg.joint_ids].clone()
 
     # scale these values randomly
     joint_pos *= math_utils.sample_uniform(*position_range, joint_pos.shape, joint_pos.device)
     joint_vel *= math_utils.sample_uniform(*velocity_range, joint_vel.shape, joint_vel.device)
 
     # clamp joint pos to limits
-    joint_pos_limits = asset.data.soft_joint_pos_limits.torch[iter_env_ids, asset_cfg.joint_ids]
+    joint_pos_limits = asset.data.soft_joint_pos_limits[iter_env_ids, asset_cfg.joint_ids]
     joint_pos = joint_pos.clamp_(joint_pos_limits[..., 0], joint_pos_limits[..., 1])
     # clamp joint vel to limits
-    joint_vel_limits = asset.data.soft_joint_vel_limits.torch[iter_env_ids, asset_cfg.joint_ids]
+    joint_vel_limits = asset.data.soft_joint_vel_limits[iter_env_ids, asset_cfg.joint_ids]
     joint_vel = joint_vel.clamp_(-joint_vel_limits, joint_vel_limits)
 
     # set into the physics simulation
-    asset.write_joint_position_to_sim_index(position=joint_pos, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
-    asset.write_joint_velocity_to_sim_index(velocity=joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
+    asset.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
 
 
 def reset_joints_by_offset(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     position_range: tuple[float, float],
     velocity_range: tuple[float, float],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1477,186 +1287,37 @@ def reset_joints_by_offset(
     This function samples random values from the given ranges and biases the default joint positions and velocities
     by these values. The biased values are then set into the physics simulation.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
 
     # cast env_ids to allow broadcasting
-    if not isinstance(env_ids, slice) and asset_cfg.joint_ids != slice(None):
+    if asset_cfg.joint_ids != slice(None):
         iter_env_ids = env_ids[:, None]
     else:
         iter_env_ids = env_ids
 
     # get default joint state
-    joint_pos = asset.data.default_joint_pos.torch[iter_env_ids, asset_cfg.joint_ids].clone()
-    joint_vel = asset.data.default_joint_vel.torch[iter_env_ids, asset_cfg.joint_ids].clone()
+    joint_pos = asset.data.default_joint_pos[iter_env_ids, asset_cfg.joint_ids].clone()
+    joint_vel = asset.data.default_joint_vel[iter_env_ids, asset_cfg.joint_ids].clone()
 
     # bias these values randomly
     joint_pos += math_utils.sample_uniform(*position_range, joint_pos.shape, joint_pos.device)
     joint_vel += math_utils.sample_uniform(*velocity_range, joint_vel.shape, joint_vel.device)
 
     # clamp joint pos to limits
-    joint_pos_limits = asset.data.soft_joint_pos_limits.torch[iter_env_ids, asset_cfg.joint_ids]
+    joint_pos_limits = asset.data.soft_joint_pos_limits[iter_env_ids, asset_cfg.joint_ids]
     joint_pos = joint_pos.clamp_(joint_pos_limits[..., 0], joint_pos_limits[..., 1])
     # clamp joint vel to limits
-    joint_vel_limits = asset.data.soft_joint_vel_limits.torch[iter_env_ids, asset_cfg.joint_ids]
+    joint_vel_limits = asset.data.soft_joint_vel_limits[iter_env_ids, asset_cfg.joint_ids]
     joint_vel = joint_vel.clamp_(-joint_vel_limits, joint_vel_limits)
 
     # set into the physics simulation
-    asset.write_joint_position_to_sim_index(position=joint_pos, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
-    asset.write_joint_velocity_to_sim_index(velocity=joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
-
-
-class reset_joints_within_limits_range(ManagerTermBase):
-    """Reset an articulation's joints to a random position in the given limit ranges.
-
-    This function samples random values for the joint position and velocities from the given limit ranges.
-    The values are then set into the physics simulation.
-
-    The parameters to the function are:
-
-    * :attr:`position_range` - a dictionary of position ranges for each joint. The keys of the dictionary are the
-      joint names (or regular expressions) of the asset.
-    * :attr:`velocity_range` - a dictionary of velocity ranges for each joint. The keys of the dictionary are the
-      joint names (or regular expressions) of the asset.
-    * :attr:`use_default_offset` - a boolean flag to indicate if the ranges are offset by the default joint state.
-      Defaults to False.
-    * :attr:`asset_cfg` - the configuration of the asset to reset. Defaults to the entity named "robot" in the scene.
-    * :attr:`operation` - whether the ranges are scaled values of the joint limits, or absolute limits.
-       Defaults to "abs".
-
-    The dictionary values are a tuple of the form ``(a, b)``. Based on the operation, these values are
-    interpreted differently:
-
-    * If the operation is "abs", the values are the absolute minimum and maximum values for the joint, i.e.
-      the joint range becomes ``[a, b]``.
-    * If the operation is "scale", the values are the scaling factors for the joint limits, i.e. the joint range
-      becomes ``[a * min_joint_limit, b * max_joint_limit]``.
-
-    If the ``a`` or the ``b`` value is ``None``, the joint limits are used instead.
-
-    Note:
-        If the dictionary does not contain a key, the joint position or joint velocity is set to the default value for
-        that joint.
-
-    """
-
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
-        super().__init__(cfg, env)
-
-        # check if the cfg has the required parameters
-        if "position_range" not in cfg.params or "velocity_range" not in cfg.params:
-            raise ValueError(
-                "The term 'reset_joints_within_limits_range' requires parameters: 'position_range' and"
-                f" 'velocity_range'. Received: {list(cfg.params.keys())}."
-            )
-
-        # parse the parameters
-        asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        use_default_offset = cfg.params["use_default_offset"]
-        operation = cfg.params["operation"]
-        # check if the operation is valid
-        if operation not in ["abs", "scale"]:
-            raise ValueError(
-                f"For event 'reset_joints_within_limits_range', unknown operation: '{operation}'."
-                " Please use 'abs' or 'scale'."
-            )
-
-        self._asset: Articulation = env.scene[asset_cfg.name]
-        default_joint_pos = self._asset.data.default_joint_pos.torch[0]
-        default_joint_vel = self._asset.data.default_joint_vel.torch[0]
-
-        # create buffers to store the joint position range
-        self._pos_ranges = self._asset.data.soft_joint_pos_limits.torch[0].clone()
-        # parse joint position ranges
-        pos_joint_ids = []
-        for joint_name, joint_range in cfg.params["position_range"].items():
-            # find the joint ids
-            joint_ids = self._asset.find_joints(joint_name)[0]
-            pos_joint_ids.extend(joint_ids)
-
-            # set the joint position ranges based on the given values
-            if operation == "abs":
-                if joint_range[0] is not None:
-                    self._pos_ranges[joint_ids, 0] = joint_range[0]
-                if joint_range[1] is not None:
-                    self._pos_ranges[joint_ids, 1] = joint_range[1]
-            else:  # operation == "scale"
-                if joint_range[0] is not None:
-                    self._pos_ranges[joint_ids, 0] *= joint_range[0]
-                if joint_range[1] is not None:
-                    self._pos_ranges[joint_ids, 1] *= joint_range[1]
-            # add the default offset
-            if use_default_offset:
-                self._pos_ranges[joint_ids] += default_joint_pos[joint_ids].unsqueeze(1)
-
-        # store the joint pos ids (used later to sample the joint positions)
-        self._pos_joint_ids = torch.tensor(pos_joint_ids, dtype=torch.int32, device=self._pos_ranges.device)
-        self._pos_ranges = self._pos_ranges[self._pos_joint_ids]
-
-        # create buffers to store the joint velocity range
-        soft_joint_vel_limits_torch = self._asset.data.soft_joint_vel_limits.torch[0]
-        self._vel_ranges = torch.stack([-soft_joint_vel_limits_torch, soft_joint_vel_limits_torch], dim=1)
-        # parse joint velocity ranges
-        vel_joint_ids = []
-        for joint_name, joint_range in cfg.params["velocity_range"].items():
-            # find the joint ids
-            joint_ids = self._asset.find_joints(joint_name)[0]
-            vel_joint_ids.extend(joint_ids)
-
-            # set the joint velocity ranges based on the given values
-            if operation == "abs":
-                if joint_range[0] is not None:
-                    self._vel_ranges[joint_ids, 0] = joint_range[0]
-                if joint_range[1] is not None:
-                    self._vel_ranges[joint_ids, 1] = joint_range[1]
-            else:  # operation == "scale"
-                if joint_range[0] is not None:
-                    self._vel_ranges[joint_ids, 0] = joint_range[0] * self._vel_ranges[joint_ids, 0]
-                if joint_range[1] is not None:
-                    self._vel_ranges[joint_ids, 1] = joint_range[1] * self._vel_ranges[joint_ids, 1]
-            # add the default offset
-            if use_default_offset:
-                self._vel_ranges[joint_ids] += default_joint_vel[joint_ids].unsqueeze(1)
-
-        # store the joint vel ids (used later to sample the joint positions)
-        self._vel_joint_ids = torch.tensor(vel_joint_ids, dtype=torch.int32, device=self._vel_ranges.device)
-        self._vel_ranges = self._vel_ranges[self._vel_joint_ids]
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice,
-        position_range: dict[str, tuple[float | None, float | None]],
-        velocity_range: dict[str, tuple[float | None, float | None]],
-        use_default_offset: bool = False,
-        asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-        operation: Literal["abs", "scale"] = "abs",
-    ):
-        # get default joint state
-        joint_pos = self._asset.data.default_joint_pos.torch[env_ids].clone()
-        joint_vel = self._asset.data.default_joint_vel.torch[env_ids].clone()
-
-        if len(self._pos_joint_ids) > 0:
-            joint_pos_shape = (joint_pos.shape[0], len(self._pos_joint_ids))
-            # clamp the samples to the limits of the sampled joints; the other joints keep their default state
-            joint_pos_limits = self._asset.data.soft_joint_pos_limits.torch[0, self._pos_joint_ids]
-            joint_pos[:, self._pos_joint_ids] = math_utils.sample_uniform(
-                self._pos_ranges[:, 0], self._pos_ranges[:, 1], joint_pos_shape, device=joint_pos.device
-            ).clamp(joint_pos_limits[:, 0], joint_pos_limits[:, 1])
-
-        if len(self._vel_joint_ids) > 0:
-            joint_vel_shape = (joint_vel.shape[0], len(self._vel_joint_ids))
-            joint_vel_limits = self._asset.data.soft_joint_vel_limits.torch[0, self._vel_joint_ids]
-            joint_vel[:, self._vel_joint_ids] = math_utils.sample_uniform(
-                self._vel_ranges[:, 0], self._vel_ranges[:, 1], joint_vel_shape, device=joint_vel.device
-            ).clamp(-joint_vel_limits, joint_vel_limits)
-
-        self._asset.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
-        self._asset.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=env_ids)
+    asset.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=asset_cfg.joint_ids, env_ids=env_ids)
 
 
 def reset_nodal_state_uniform(
     env: ManagerBasedEnv,
-    env_ids: torch.Tensor | slice,
+    env_ids: torch.Tensor,
     position_range: dict[str, tuple[float, float]],
     velocity_range: dict[str, tuple[float, float]],
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1673,21 +1334,22 @@ def reset_nodal_state_uniform(
     dictionary are ``x``, ``y``, ``z``. The values are tuples of the form ``(min, max)``.
     If the dictionary does not contain a key, the position or velocity is set to zero for that axis.
     """
+    # extract the used quantities (to enable type-hinting)
     asset: DeformableObject = env.scene[asset_cfg.name]
     # get default root state
-    nodal_state = asset.data.default_nodal_state_w.torch[env_ids].clone()
+    nodal_state = asset.data.default_nodal_state_w[env_ids].clone()
 
     # position
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        position_range, ("x", "y", "z"), (nodal_state.shape[0], 1), device=asset.device
-    )
+    range_list = [position_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 1, 3), device=asset.device)
 
     nodal_state[..., :3] += rand_samples
 
     # velocities
-    rand_samples = math_utils.sample_uniform_from_ranges(
-        velocity_range, ("x", "y", "z"), (nodal_state.shape[0], 1), device=asset.device
-    )
+    range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]]
+    ranges = torch.tensor(range_list, device=asset.device)
+    rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 1, 3), device=asset.device)
 
     nodal_state[..., 3:] += rand_samples
 
@@ -1695,7 +1357,7 @@ def reset_nodal_state_uniform(
     asset.write_nodal_state_to_sim(nodal_state, env_ids=env_ids)
 
 
-def reset_scene_to_default(env: ManagerBasedEnv, env_ids: torch.Tensor | slice, reset_joint_targets: bool = False):
+def reset_scene_to_default(env: ManagerBasedEnv, env_ids: torch.Tensor, reset_joint_targets: bool = False):
     """Reset the scene to the default state specified in the scene configuration.
 
     If :attr:`reset_joint_targets` is True, the joint position and velocity targets of the articulations are
@@ -1706,146 +1368,344 @@ def reset_scene_to_default(env: ManagerBasedEnv, env_ids: torch.Tensor | slice, 
     # rigid bodies
     for rigid_object in env.scene.rigid_objects.values():
         # obtain default and deal with the offset for env origins
-        default_root_pose = rigid_object.data.default_root_pose.torch[env_ids].clone()
-        default_root_vel = rigid_object.data.default_root_vel.torch[env_ids].clone()
-        default_root_pose[:, :3] += env.scene.env_origins[env_ids]
+        default_root_state = rigid_object.data.default_root_state[env_ids].clone()
+        default_root_state[:, 0:3] += env.scene.env_origins[env_ids]
         # set into the physics simulation
-        rigid_object.write_root_pose_to_sim_index(root_pose=default_root_pose, env_ids=env_ids)
-        rigid_object.write_root_velocity_to_sim_index(root_velocity=default_root_vel, env_ids=env_ids)
+        rigid_object.write_root_pose_to_sim(default_root_state[:, :7], env_ids=env_ids)
+        rigid_object.write_root_velocity_to_sim(default_root_state[:, 7:], env_ids=env_ids)
     # articulations
     for articulation_asset in env.scene.articulations.values():
         # obtain default and deal with the offset for env origins
-        default_root_pose = articulation_asset.data.default_root_pose.torch[env_ids].clone()
-        default_root_vel = articulation_asset.data.default_root_vel.torch[env_ids].clone()
-        default_root_pose[:, :3] += env.scene.env_origins[env_ids]
+        default_root_state = articulation_asset.data.default_root_state[env_ids].clone()
+        default_root_state[:, 0:3] += env.scene.env_origins[env_ids]
         # set into the physics simulation
-        articulation_asset.write_root_pose_to_sim_index(root_pose=default_root_pose, env_ids=env_ids)
-        articulation_asset.write_root_velocity_to_sim_index(root_velocity=default_root_vel, env_ids=env_ids)
+        articulation_asset.write_root_pose_to_sim(default_root_state[:, :7], env_ids=env_ids)
+        articulation_asset.write_root_velocity_to_sim(default_root_state[:, 7:], env_ids=env_ids)
         # obtain default joint positions
-        default_joint_pos = articulation_asset.data.default_joint_pos.torch[env_ids].clone()
-        default_joint_vel = articulation_asset.data.default_joint_vel.torch[env_ids].clone()
+        default_joint_pos = articulation_asset.data.default_joint_pos[env_ids].clone()
+        default_joint_vel = articulation_asset.data.default_joint_vel[env_ids].clone()
         # set into the physics simulation
-        articulation_asset.write_joint_position_to_sim_index(position=default_joint_pos, env_ids=env_ids)
-        articulation_asset.write_joint_velocity_to_sim_index(velocity=default_joint_vel, env_ids=env_ids)
+        articulation_asset.write_joint_state_to_sim(default_joint_pos, default_joint_vel, env_ids=env_ids)
         # reset joint targets if required
         if reset_joint_targets:
-            articulation_asset.set_joint_position_target_index(target=default_joint_pos, env_ids=env_ids)
-            articulation_asset.set_joint_velocity_target_index(target=default_joint_vel, env_ids=env_ids)
-    # cable objects
-    for cable_object in env.scene.cable_objects.values():
-        segment_pose = cable_object.data.default_segment_pose_w.torch[env_ids].clone()
-        segment_velocity = cable_object.data.default_segment_velocity_w.torch[env_ids].clone()
-        cable_object.write_segment_pose_to_sim_index(segment_pose=segment_pose, env_ids=env_ids)
-        cable_object.write_segment_velocity_to_sim_index(segment_velocity=segment_velocity, env_ids=env_ids)
+            articulation_asset.set_joint_position_target(default_joint_pos, env_ids=env_ids)
+            articulation_asset.set_joint_velocity_target(default_joint_vel, env_ids=env_ids)
     # deformable objects
     for deformable_object in env.scene.deformable_objects.values():
         # obtain default and set into the physics simulation
-        nodal_state = deformable_object.data.default_nodal_state_w.torch[env_ids].clone()
+        nodal_state = deformable_object.data.default_nodal_state_w[env_ids].clone()
         deformable_object.write_nodal_state_to_sim(nodal_state, env_ids=env_ids)
 
 
 class randomize_visual_texture_material(ManagerTermBase):
-    """Randomize USD mesh textures with Isaac Sim Replicator.
+    """Randomize the visual texture of bodies on an asset using Replicator API.
 
-    Textures are projected onto matched prims and rotated by the sampled angle [rad].
-    The default prim pattern is ``{asset_prim_path}/{body_name}/visuals``; assets
-    without that layout use all descendants of the asset root.
+    This function randomizes the visual texture of the bodies of the asset using the Replicator API.
+    The function samples random textures from the given texture paths and applies them to the bodies
+    of the asset. The textures are projected onto the bodies and rotated by the given angles.
 
-    Requires Kit. All matched prims are updated; ``env_ids`` does not restrict the update.
+    .. note::
+        The function assumes that the asset follows the prim naming convention as:
+        "{asset_prim_path}/{body_name}/visuals" where the body name is the name of the body to
+        which the texture is applied. This is the default prim ordering when importing assets
+        from the asset converters in Isaac Lab.
+
+    .. note::
+        When randomizing the texture of individual assets, please make sure to set
+        :attr:`isaaclab.scene.InteractiveSceneCfg.replicate_physics` to False. This ensures that physics
+        parser will parse the individual asset properties separately.
     """
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
-        """Select the Isaac Sim visual implementation.
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        """Initialize the term.
 
         Args:
-            cfg: Event configuration.
-            env: Environment owning this term.
+            cfg: The configuration of the event term.
+            env: The environment instance.
         """
         super().__init__(cfg, env)
-        from isaaclab_isaacsim.envs.mdp import events
 
-        self._impl = events.randomize_visual_texture_material(cfg, env)
+        # check to make sure replicate_physics is set to False, else raise error
+        # note: We add an explicit check here since texture randomization can happen outside of 'prestartup' mode
+        #   and the event manager doesn't check in that case.
+        if env.cfg.scene.replicate_physics:
+            raise RuntimeError(
+                "Unable to randomize visual texture material with scene replication enabled."
+                " For stable USD-level randomization, please disable scene replication"
+                " by setting 'replicate_physics' to False in 'InteractiveSceneCfg'."
+            )
+
+        # enable replicator extension if not already enabled
+        enable_extension("omni.replicator.core")
+
+        # we import the module here since we may not always need the replicator
+        import omni.replicator.core as rep
+
+        # read parameters from the configuration
+        asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg")
+
+        # obtain the asset entity
+        asset = env.scene[asset_cfg.name]
+
+        # join all bodies in the asset
+        body_names = asset_cfg.body_names
+        if isinstance(body_names, str):
+            body_names_regex = body_names
+        elif isinstance(body_names, list):
+            body_names_regex = "|".join(body_names)
+        else:
+            body_names_regex = ".*"
+
+        # create the affected prim path
+        # Check if the pattern with '/visuals' yields results when matching `body_names_regex`.
+        # If not, fall back to a broader pattern without '/visuals'.
+        asset_main_prim_path = asset.cfg.prim_path
+        pattern_with_visuals = f"{asset_main_prim_path}/{body_names_regex}/visuals"
+        # Use sim_utils to check if any prims currently match this pattern
+        matching_prims = sim_utils.find_matching_prim_paths(pattern_with_visuals)
+        if matching_prims:
+            # If matches are found, use the pattern with /visuals
+            prim_path = pattern_with_visuals
+        else:
+            # If no matches found, fall back to the broader pattern without /visuals
+            # This pattern (e.g., /World/envs/env_.*/Table/.*) should match visual prims
+            # whether they end in /visuals or have other structures.
+            prim_path = f"{asset_main_prim_path}/.*"
+            logging.info(
+                f"Pattern '{pattern_with_visuals}' found no prims. Falling back to '{prim_path}' for texture"
+                " randomization."
+            )
+
+        # extract the replicator version
+        version = re.match(r"^(\d+\.\d+\.\d+)", rep.__file__.split("/")[-5][21:]).group(1)
+
+        # use different path for different version of replicator
+        if compare_versions(version, "1.12.4") < 0:
+            texture_paths = cfg.params.get("texture_paths")
+            event_name = cfg.params.get("event_name")
+            texture_rotation = cfg.params.get("texture_rotation", (0.0, 0.0))
+
+            # convert from radians to degrees
+            texture_rotation = tuple(math.degrees(angle) for angle in texture_rotation)
+
+            # Create the omni-graph node for the randomization term
+            def rep_texture_randomization():
+                prims_group = rep.get.prims(path_pattern=prim_path)
+
+                with prims_group:
+                    rep.randomizer.texture(
+                        textures=texture_paths,
+                        project_uvw=True,
+                        texture_rotate=rep.distribution.uniform(*texture_rotation),
+                    )
+                return prims_group.node
+
+            # Register the event to the replicator
+            with rep.trigger.on_custom_event(event_name=event_name):
+                rep_texture_randomization()
+        else:
+            # acquire stage
+            stage = get_current_stage()
+            prims_group = rep.functional.get.prims(path_pattern=prim_path, stage=stage)
+
+            num_prims = len(prims_group)
+            # rng that randomizes the texture and rotation
+            self.texture_rng = rep.rng.ReplicatorRNG()
+
+            # Create the material first and bind it to the prims
+            for i, prim in enumerate(prims_group):
+                # Disable instancble
+                if prim.IsInstanceable():
+                    prim.SetInstanceable(False)
+
+            # TODO: Should we specify the value when creating the material?
+            self.material_prims = rep.functional.create_batch.material(
+                mdl="OmniPBR.mdl", bind_prims=prims_group, count=num_prims, project_uvw=True
+            )
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice,
+        env_ids: torch.Tensor,
         event_name: str,
         asset_cfg: SceneEntityCfg,
         texture_paths: list[str],
         texture_rotation: tuple[float, float] = (0.0, 0.0),
-    ) -> None:
-        self._impl(env, env_ids, event_name, asset_cfg, texture_paths, texture_rotation)
+    ):
+        # note: This triggers the nodes for all the environments.
+        #   We need to investigate how to make it happen only for a subset based on env_ids.
+        # we import the module here since we may not always need the replicator
+        import omni.replicator.core as rep
 
-    @property
-    def material_prims(self) -> list[Usd.Prim]:
-        """USD materials created by the term."""
-        return self._impl.material_prims
+        # extract the replicator version
+        version = re.match(r"^(\d+\.\d+\.\d+)", rep.__file__.split("/")[-5][21:]).group(1)
 
-    @material_prims.setter
-    def material_prims(self, value: list[Usd.Prim]) -> None:
-        self._impl.material_prims = value
+        # use different path for different version of replicator
+        if compare_versions(version, "1.12.4") < 0:
+            rep.utils.send_og_event(event_name)
+        else:
+            # read parameters from the configuration
+            texture_paths = texture_paths if texture_paths else self._cfg.params.get("texture_paths")
+            texture_rotation = (
+                texture_rotation if texture_rotation else self._cfg.params.get("texture_rotation", (0.0, 0.0))
+            )
 
-    @property
-    def texture_rng(self) -> ReplicatorRNG:
-        """Replicator random number generator."""
-        return self._impl.texture_rng
+            # convert from radians to degrees
+            texture_rotation = tuple(math.degrees(angle) for angle in texture_rotation)
 
-    @texture_rng.setter
-    def texture_rng(self, value: ReplicatorRNG) -> None:
-        self._impl.texture_rng = value
+            num_prims = len(self.material_prims)
+            random_textures = self.texture_rng.generator.choice(texture_paths, size=num_prims)
+            random_rotations = self.texture_rng.generator.uniform(
+                texture_rotation[0], texture_rotation[1], size=num_prims
+            )
+
+            # modify the material properties
+            rep.functional.modify.attribute(self.material_prims, "diffuse_texture", random_textures)
+            rep.functional.modify.attribute(self.material_prims, "texture_rotate", random_rotations)
 
 
 class randomize_visual_color(ManagerTermBase):
-    """Randomize USD mesh colors with Isaac Sim Replicator.
+    """Randomize the visual color of bodies on an asset using Replicator API.
 
-    Colors accept RGB tuples or a dictionary of ``r``, ``g``, and ``b`` ranges.
-    ``mesh_name`` selects a path relative to the asset root. Otherwise, the term
-    matches the selected bodies' ``visuals`` prims, falling back to all descendants.
+    This function randomizes the visual color of the bodies of the asset using the Replicator API.
+    The function samples random colors from the given colors and applies them to the bodies
+    of the asset.
 
-    Requires Kit. All matched prims are updated; ``env_ids`` does not restrict the update.
+    The function assumes that the asset follows the prim naming convention as:
+    "{asset_prim_path}/{mesh_name}" where the mesh name is the name of the mesh to
+    which the color is applied. For instance, if the asset has a prim path "/World/asset"
+    and a mesh named "body_0/mesh", the prim path for the mesh would be
+    "/World/asset/body_0/mesh".
+
+    The colors can be specified as a list of tuples of the form ``(r, g, b)`` or as a dictionary
+    with the keys ``r``, ``g``, ``b`` and values as tuples of the form ``(low, high)``.
+    If a dictionary is used, the function will sample random colors from the given ranges.
+
+    .. note::
+        When randomizing the color of individual assets, please make sure to set
+        :attr:`isaaclab.scene.InteractiveSceneCfg.replicate_physics` to False. This ensures that physics
+        parser will parse the individual asset properties separately.
     """
 
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
-        """Select the Isaac Sim visual implementation.
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        """Initialize the randomization term.
 
         Args:
-            cfg: Event configuration.
-            env: Environment owning this term.
+            cfg: The configuration of the event term.
+            env: The environment instance.
         """
         super().__init__(cfg, env)
-        from isaaclab_isaacsim.envs.mdp import events
 
-        self._impl = events.randomize_visual_color(cfg, env)
+        # enable replicator extension if not already enabled
+        enable_extension("omni.replicator.core")
+        # we import the module here since we may not always need the replicator
+        import omni.replicator.core as rep
+
+        # read parameters from the configuration
+        asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg")
+        mesh_name: str = cfg.params.get("mesh_name", "")  # type: ignore
+
+        # check to make sure replicate_physics is set to False, else raise error
+        # note: We add an explicit check here since texture randomization can happen outside of 'prestartup' mode
+        #   and the event manager doesn't check in that case.
+        if env.cfg.scene.replicate_physics:
+            raise RuntimeError(
+                "Unable to randomize visual color with scene replication enabled."
+                " For stable USD-level randomization, please disable scene replication"
+                " by setting 'replicate_physics' to False in 'InteractiveSceneCfg'."
+            )
+
+        # obtain the asset entity
+        asset = env.scene[asset_cfg.name]
+
+        # create the affected prim path
+        if not mesh_name.startswith("/"):
+            mesh_name = "/" + mesh_name
+        mesh_prim_path = f"{asset.cfg.prim_path}{mesh_name}"
+        # TODO: Need to make it work for multiple meshes.
+
+        # extract the replicator version
+        version = re.match(r"^(\d+\.\d+\.\d+)", rep.__file__.split("/")[-5][21:]).group(1)
+
+        # use different path for different version of replicator
+        if compare_versions(version, "1.12.4") < 0:
+            colors = cfg.params.get("colors")
+            event_name = cfg.params.get("event_name")
+
+            # parse the colors into replicator format
+            if isinstance(colors, dict):
+                # (r, g, b) - low, high --> (low_r, low_g, low_b) and (high_r, high_g, high_b)
+                color_low = [colors[key][0] for key in ["r", "g", "b"]]
+                color_high = [colors[key][1] for key in ["r", "g", "b"]]
+                colors = rep.distribution.uniform(color_low, color_high)
+            else:
+                colors = list(colors)
+
+            # Create the omni-graph node for the randomization term
+            def rep_color_randomization():
+                prims_group = rep.get.prims(path_pattern=mesh_prim_path)
+                with prims_group:
+                    rep.randomizer.color(colors=colors)
+
+                return prims_group.node
+
+            # Register the event to the replicator
+            with rep.trigger.on_custom_event(event_name=event_name):
+                rep_color_randomization()
+        else:
+            stage = get_current_stage()
+            prims_group = rep.functional.get.prims(path_pattern=mesh_prim_path, stage=stage)
+
+            num_prims = len(prims_group)
+            self.color_rng = rep.rng.ReplicatorRNG()
+
+            # Create the material first and bind it to the prims
+            for i, prim in enumerate(prims_group):
+                # Disable instancble
+                if prim.IsInstanceable():
+                    prim.SetInstanceable(False)
+
+            # TODO: Should we specify the value when creating the material?
+            self.material_prims = rep.functional.create_batch.material(
+                mdl="OmniPBR.mdl", bind_prims=prims_group, count=num_prims, project_uvw=True
+            )
 
     def __call__(
         self,
         env: ManagerBasedEnv,
-        env_ids: torch.Tensor | slice,
+        env_ids: torch.Tensor,
         event_name: str,
         asset_cfg: SceneEntityCfg,
         colors: list[tuple[float, float, float]] | dict[str, tuple[float, float]],
         mesh_name: str = "",
-    ) -> None:
-        self._impl(env, env_ids, event_name, asset_cfg, colors, mesh_name)
+    ):
+        # note: This triggers the nodes for all the environments.
+        #   We need to investigate how to make it happen only for a subset based on env_ids.
 
-    @property
-    def material_prims(self) -> list[Usd.Prim]:
-        """USD materials created by the term."""
-        return self._impl.material_prims
+        # we import the module here since we may not always need the replicator
+        import omni.replicator.core as rep
 
-    @material_prims.setter
-    def material_prims(self, value: list[Usd.Prim]) -> None:
-        self._impl.material_prims = value
+        version = re.match(r"^(\d+\.\d+\.\d+)", rep.__file__.split("/")[-5][21:]).group(1)
 
-    @property
-    def color_rng(self) -> ReplicatorRNG:
-        """Replicator random number generator."""
-        return self._impl.color_rng
+        # use different path for different version of replicator
+        if compare_versions(version, "1.12.4") < 0:
+            rep.utils.send_og_event(event_name)
+        else:
+            colors = colors if colors else self._cfg.params.get("colors")
 
-    @color_rng.setter
-    def color_rng(self, value: ReplicatorRNG) -> None:
-        self._impl.color_rng = value
+            # parse the colors into replicator format
+            if isinstance(colors, dict):
+                # (r, g, b) - low, high --> (low_r, low_g, low_b) and (high_r, high_g, high_b)
+                color_low = [colors[key][0] for key in ["r", "g", "b"]]
+                color_high = [colors[key][1] for key in ["r", "g", "b"]]
+                colors = [color_low, color_high]
+            else:
+                colors = list(colors)
+
+            num_prims = len(self.material_prims)
+            random_colors = self.color_rng.generator.uniform(colors[0], colors[1], size=(num_prims, 3))
+
+            rep.functional.modify.attribute(self.material_prims, "diffuse_color_constant", random_colors)
 
 
 """
@@ -1856,7 +1716,7 @@ Internal helper functions.
 def _randomize_prop_by_op(
     data: torch.Tensor,
     distribution_parameters: tuple[float | torch.Tensor, float | torch.Tensor],
-    dim_0_ids: torch.Tensor | slice | None,
+    dim_0_ids: torch.Tensor | None,
     dim_1_ids: torch.Tensor | slice,
     operation: Literal["add", "scale", "abs"],
     distribution: Literal["uniform", "log_uniform", "gaussian"],
@@ -1869,7 +1729,7 @@ def _randomize_prop_by_op(
         dim_0_ids: The indices of the first dimension to randomize.
         dim_1_ids: The indices of the second dimension to randomize.
         operation: The operation to perform on the data. Options: 'add', 'scale', 'abs'.
-        distribution: The sampling distribution: 'uniform', 'log_uniform', or 'gaussian'.
+        distribution: The distribution to sample the random values from. Options: 'uniform', 'log_uniform'.
 
     Returns:
         The data tensor after randomization. Shape is (dim_0, dim_1).
@@ -1877,12 +1737,20 @@ def _randomize_prop_by_op(
     Raises:
         NotImplementedError: If the operation or distribution is not supported.
     """
+    # resolve shape
+    # -- dim 0
     if dim_0_ids is None:
+        n_dim_0 = data.shape[0]
         dim_0_ids = slice(None)
-    n_dim_0 = len(range(data.shape[0])[dim_0_ids]) if isinstance(dim_0_ids, slice) else len(dim_0_ids)
-    n_dim_1 = len(range(data.shape[1])[dim_1_ids]) if isinstance(dim_1_ids, slice) else len(dim_1_ids)
-    if not isinstance(dim_0_ids, slice) and not isinstance(dim_1_ids, slice):
-        dim_0_ids = dim_0_ids[:, None]
+    else:
+        n_dim_0 = len(dim_0_ids)
+        if not isinstance(dim_1_ids, slice):
+            dim_0_ids = dim_0_ids[:, None]
+    # -- dim 1
+    if isinstance(dim_1_ids, slice):
+        n_dim_1 = data.shape[1]
+    else:
+        n_dim_1 = len(dim_1_ids)
 
     # resolve the distribution
     if distribution == "uniform":
@@ -1910,109 +1778,45 @@ def _randomize_prop_by_op(
     return data
 
 
-def _validate_randomization_params(
-    cfg: EventTermCfg,
+def _validate_scale_range(
+    params: tuple[float, float] | None,
     name: str,
     *,
     allow_negative: bool = False,
     allow_zero: bool = True,
 ) -> None:
-    """Validate a distribution and the event's scale-sign policy before sampling.
-
-    Gaussian parameters are (mean, std); uniform and log-uniform parameters are (low, high).
-    The scale-sign policy constrains the lower bound or Gaussian mean, not every Gaussian sample.
-    None leaves an optional property unchanged.
     """
-    operation = cfg.params["operation"]
-    distribution = cfg.params["distribution"]
-    params = cfg.params[name]
-    if operation not in ("scale", "abs", "add"):
-        raise ValueError(f"Unsupported randomization operation: {operation!r}.")
-    if distribution not in ("uniform", "log_uniform", "gaussian"):
-        raise ValueError(f"{name}: unsupported distribution {distribution!r}.")
-    if params is None:
+    Validates a (low, high) tuple used in scale-based randomization.
+
+    This function ensures the tuple follows expected rules when applying a 'scale'
+    operation. It performs type and value checks, optionally allowing negative or
+    zero lower bounds.
+
+    Args:
+        params (tuple[float, float] | None): The (low, high) range to validate. If None,
+            validation is skipped.
+        name (str): The name of the parameter being validated, used for error messages.
+        allow_negative (bool, optional): If True, allows the lower bound to be negative.
+            Defaults to False.
+        allow_zero (bool, optional): If True, allows the lower bound to be zero.
+            Defaults to True.
+
+    Raises:
+        TypeError: If `params` is not a tuple of two numbers.
+        ValueError: If the lower bound is negative or zero when not allowed.
+        ValueError: If the upper bound is less than the lower bound.
+
+    Example:
+        _validate_scale_range((0.5, 1.5), "mass_scale")
+    """
+    if params is None:  # caller didn’t request randomisation for this field
         return
-    if (
-        not isinstance(params, (tuple, list))
-        or len(params) != 2
-        or not all(isinstance(value, (int, float)) for value in params)
-    ):
-        raise TypeError(f"{name}: expected a pair of numbers, got {params!r}.")
-    first, second = params
-    if not all(math.isfinite(value) for value in params):
-        raise ValueError(f"{name}: distribution parameters must be finite, got {params!r}.")
-    if distribution == "gaussian":
-        if second < 0:
-            raise ValueError(f"{name}: standard deviation must be >= 0 (got {second}).")
-    else:
-        if second < first:
-            raise ValueError(f"{name}: upper bound ({second}) must be >= lower bound ({first}).")
-        if distribution == "log_uniform" and first <= 0:
-            raise ValueError(f"{name}: log-uniform bounds must be > 0 (got {params!r}).")
-
-    if operation == "scale" and not allow_negative:
-        first_name = "mean" if distribution == "gaussian" else "lower bound"
-        if first < 0 or (not allow_zero and first == 0):
-            bound = ">= 0" if allow_zero else "> 0"
-            raise ValueError(f"{name}: {first_name} must be {bound} when using the 'scale' operation (got {first}).")
-
-
-def _get_backend_events(env: ManagerBasedEnv) -> ModuleType:
-    """Select event implementations from the simulation's resolved physics configuration."""
-    physics_cfg = env.sim.cfg.physics
-    # Task-specific subclasses may live outside the backend package.
-    physics_cfg_modules = {cls.__module__.split(".")[0] for cls in type(physics_cfg).__mro__}
-    if "isaaclab_newton" in physics_cfg_modules:
-        from isaaclab_newton.envs.mdp import events
-        from isaaclab_newton.physics import NewtonCfg
-
-        expected_cfg_type = NewtonCfg
-    elif "isaaclab_ov" in physics_cfg_modules:
-        from isaaclab_ov.envs.mdp import events
-        from isaaclab_ov.physics import OvPhysxCfg
-
-        expected_cfg_type = OvPhysxCfg
-    elif "isaaclab_isaacsim" in physics_cfg_modules:
-        from isaaclab_isaacsim.envs.mdp import events
-        from isaaclab_isaacsim.physics import PhysxCfg
-
-        expected_cfg_type = PhysxCfg
-    else:
-        raise NotImplementedError(f"Physics randomization is unsupported for {type(physics_cfg).__name__}.")
-    if not isinstance(physics_cfg, expected_cfg_type):
-        raise NotImplementedError(f"Physics randomization is unsupported for {type(physics_cfg).__name__}.")
-    return events
-
-
-class _GravityRandomization(ManagerTermBase):
-    """Cache distribution bounds and sample gravity values."""
-
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv, device: str) -> None:
-        super().__init__(cfg, env)
-        self._sampling_device = device
-        self._distribution = cfg.params["distribution"]
-        if self._distribution not in ("uniform", "log_uniform", "gaussian"):
-            raise NotImplementedError(f"Unknown gravity distribution: {self._distribution!r}.")
-        if cfg.params["operation"] not in ("add", "scale", "abs"):
-            raise NotImplementedError(f"Unknown gravity operation: {cfg.params['operation']!r}.")
-        self._last_gravity_params = None
-
-    def _sample_gravity(
-        self,
-        gravity: torch.Tensor,
-        params: tuple[list[float], list[float]],
-        operation: Literal["add", "scale", "abs"],
-    ) -> torch.Tensor:
-        # Curricula can change bounds without rebuilding the term.
-        key = (tuple(params[0]), tuple(params[1]))
-        if key != self._last_gravity_params:
-            self._last_gravity_params = key
-            self._bounds = torch.tensor(params, device=self._sampling_device, dtype=torch.float32)
-        return _randomize_prop_by_op(
-            gravity.clone(),
-            (self._bounds[0], self._bounds[1]),
-            None,
-            slice(None),
-            operation=operation,
-            distribution=self._distribution,
-        )
+    low, high = params
+    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+        raise TypeError(f"{name}: expected (low, high) to be a tuple of numbers, got {params}.")
+    if not allow_negative and not allow_zero and low <= 0:
+        raise ValueError(f"{name}: lower bound must be > 0 when using the 'scale' operation (got {low}).")
+    if not allow_negative and allow_zero and low < 0:
+        raise ValueError(f"{name}: lower bound must be ≥ 0 when using the 'scale' operation (got {low}).")
+    if high < low:
+        raise ValueError(f"{name}: upper bound ({high}) must be ≥ lower bound ({low}).")

@@ -12,17 +12,17 @@ from typing import TYPE_CHECKING
 import torch
 
 import isaaclab.utils.math as math_utils
+import isaaclab.utils.string as string_utils
 from isaaclab.assets.articulation import Articulation
 from isaaclab.controllers.rmp_flow import RmpFlowController
 from isaaclab.managers.action_manager import ActionTerm
-from isaaclab.utils import index_fill_
-
-from .task_space_actions import _POSITION_NAMES, _QUATERNION_NAMES, _ROTATION_NAMES, _resolve_task_space_clip
 
 if TYPE_CHECKING:
-    from ... import ManagerBasedEnv
+    from isaaclab.envs import ManagerBasedEnv
+
     from . import rmpflow_actions_cfg
 
+# import logger
 logger = logging.getLogger(__name__)
 
 
@@ -55,8 +55,15 @@ class RMPFlowAction(ActionTerm):
         self._body_idx = body_ids[0]
         self._body_name = body_names[0]
 
-        self._jacobi_body_idx = self._body_idx - 1 if self._asset.is_fixed_base else self._body_idx
-        self._jacobi_joint_ids = [j + self._asset.num_base_dofs for j in self._joint_ids]
+        # check if articulation is fixed-base
+        # if fixed-base then the jacobian for the base is not computed
+        # this means that number of bodies is one less than the articulation's number of bodies
+        if self._asset.is_fixed_base:
+            self._jacobi_body_idx = self._body_idx - 1
+            self._jacobi_joint_ids = self._joint_ids
+        else:
+            self._jacobi_body_idx = self._body_idx
+            self._jacobi_joint_ids = [i + 6 for i in self._joint_ids]
 
         # log info for debugging
         logger.info(
@@ -90,7 +97,14 @@ class RMPFlowAction(ActionTerm):
 
         # parse clip
         if self.cfg.clip is not None:
-            self._clip = _resolve_task_space_clip(self.cfg.clip, self.action_names, self.num_envs, self.device)
+            if isinstance(cfg.clip, dict):
+                self._clip = torch.tensor([[-float("inf"), float("inf")]], device=self.device).repeat(
+                    self.num_envs, self.action_dim, 1
+                )
+                index_list, _, value_list = string_utils.resolve_matching_names_values(self.cfg.clip, self._joint_names)
+                self._clip[:, index_list] = torch.tensor(value_list, device=self.device)
+            else:
+                raise ValueError(f"Unsupported clip type: {type(cfg.clip)}. Supported types are dict.")
 
     """
     Properties.
@@ -101,12 +115,8 @@ class RMPFlowAction(ActionTerm):
         if self.cfg.use_relative_mode:
             return 6  # delta_eef_xyz, delta_eef_rpy
         else:
-            return 7  # absolute_eef_xyz, absolute_eef_quat (x, y, z, w)
-
-    @property
-    def action_names(self) -> list[str]:
-        """Action component names matched by the clip keys: ``pos_*`` [m], then ``rot_*`` [rad] or ``quat_*``."""
-        return list(_POSITION_NAMES + (_ROTATION_NAMES if self.cfg.use_relative_mode else _QUATERNION_NAMES))
+            return 7  # absolute_eef_xyz, absolute_eef_quat
+        # self._rmpflow_controller.num_actions = 7 since it use quaternions (w,x,y,z) as command
 
     @property
     def raw_actions(self) -> torch.Tensor:
@@ -118,12 +128,12 @@ class RMPFlowAction(ActionTerm):
 
     @property
     def jacobian_w(self) -> torch.Tensor:
-        return self._asset.data.body_link_jacobian_w.torch[:, self._jacobi_body_idx, :, self._jacobi_joint_ids]
+        return self._asset.root_physx_view.get_jacobians()[:, self._jacobi_body_idx, :, self._jacobi_joint_ids]
 
     @property
     def jacobian_b(self) -> torch.Tensor:
         jacobian = self.jacobian_w
-        base_rot = self._asset.data.root_quat_w.torch
+        base_rot = self._asset.data.root_quat_w
         base_rot_matrix = math_utils.matrix_from_quat(math_utils.quat_inv(base_rot))
         jacobian[:, :3, :] = torch.bmm(base_rot_matrix, jacobian[:, :3, :])
         jacobian[:, 3:, :] = torch.bmm(base_rot_matrix, jacobian[:, 3:, :])
@@ -168,22 +178,19 @@ class RMPFlowAction(ActionTerm):
     def apply_actions(self):
         # obtain quantities from simulation
         ee_pos_curr, ee_quat_curr = self._compute_frame_pose()
-        joint_pos = self._asset.data.joint_pos.torch[:, self._joint_ids]
+        joint_pos = self._asset.data.joint_pos[:, self._joint_ids]
         # compute the delta in joint-space
         if ee_quat_curr.norm() != 0:
-            joint_pos_des, joint_vel_des = self._rmpflow_controller.compute(
-                self._asset.data.joint_pos.torch, self._asset.data.joint_vel.torch
-            )
+            joint_pos_des, joint_vel_des = self._rmpflow_controller.compute()
         else:
             joint_pos_des = joint_pos.clone()
-            joint_vel_des = torch.zeros_like(joint_pos_des)
         # set the joint position command
-        self._asset.set_joint_position_target_index(target=joint_pos_des, joint_ids=self._joint_ids)
-        self._asset.set_joint_velocity_target_index(target=joint_vel_des, joint_ids=self._joint_ids)
+        self._asset.set_joint_position_target(joint_pos_des, self._joint_ids)
+        self._asset.set_joint_velocity_target(joint_vel_des, self._joint_ids)
 
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
-        index_fill_(self._raw_actions, env_ids, 0.0)
-        self._rmpflow_controller.initialize(self.num_envs, list(self._asset.joint_names))
+        self._raw_actions[env_ids] = 0.0
+        self._rmpflow_controller.initialize(self.cfg.articulation_prim_expr)
 
     """
     Helper functions.
@@ -196,10 +203,10 @@ class RMPFlowAction(ActionTerm):
             A tuple of the body's position and orientation in the root frame.
         """
         # obtain quantities from simulation
-        ee_pos_w = self._asset.data.body_pos_w.torch[:, self._body_idx]
-        ee_quat_w = self._asset.data.body_quat_w.torch[:, self._body_idx]
-        root_pos_w = self._asset.data.root_pos_w.torch
-        root_quat_w = self._asset.data.root_quat_w.torch
+        ee_pos_w = self._asset.data.body_pos_w[:, self._body_idx]
+        ee_quat_w = self._asset.data.body_quat_w[:, self._body_idx]
+        root_pos_w = self._asset.data.root_pos_w
+        root_quat_w = self._asset.data.root_quat_w
         # compute the pose of the body in the root frame
         ee_pose_b, ee_quat_b = math_utils.subtract_frame_transforms(root_pos_w, root_quat_w, ee_pos_w, ee_quat_w)
         # account for the offset

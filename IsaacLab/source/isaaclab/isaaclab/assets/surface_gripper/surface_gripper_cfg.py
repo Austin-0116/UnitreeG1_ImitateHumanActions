@@ -3,50 +3,31 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Configuration for surface-gripper assets."""
+from dataclasses import MISSING
 
-from typing import TYPE_CHECKING
+from isaaclab.utils import configclass
 
-from ...utils import configclass
 from ..asset_base_cfg import AssetBaseCfg
-
-if TYPE_CHECKING:
-    from .surface_gripper import SurfaceGripper
+from .surface_gripper import SurfaceGripper
 
 
 @configclass
 class SurfaceGripperCfg(AssetBaseCfg):
-    """Configure a surface gripper using the active physics backend.
+    """Configuration parameters for a surface gripper actuator."""
 
-    On Newton, ``prim_path`` selects the rigid tool body and the tool geometry below
-    defines four compliant pads with fixed force and seal thresholds. Payloads must
-    have exactly one collider, of box type.
-    PhysX uses a surface-gripper prim and the four optional PhysX properties below.
-    """
-
-    class_type: type["SurfaceGripper"] | str = "{DIR}.surface_gripper:SurfaceGripper"
-    cloning_contexts: tuple[type | str, ...] | None = ()
+    prim_path: str = MISSING
+    """The expression to find the grippers in the stage."""
 
     max_grip_distance: float | None = None
-    """PhysX maximum grip distance [m]; ``None`` preserves the authored value."""
+    """The maximum grip distance of the gripper."""
 
     coaxial_force_limit: float | None = None
-    """PhysX axial force limit [N]; ``None`` preserves the authored value."""
+    """The coaxial force limit of the gripper."""
 
     shear_force_limit: float | None = None
-    """PhysX shear force limit [N]; ``None`` preserves the authored value."""
+    """The shear force limit of the gripper."""
 
     retry_interval: float | None = None
-    """PhysX acquisition retry interval [s]; ``None`` preserves the authored value."""
+    """The amount of time the gripper will spend trying to grasp an object."""
 
-    target_prim_path: str = ".*"
-    """Newton payload-body expression. All eligible boxes are candidates by default."""
-
-    tool_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    """Newton pad-center translation in the tool frame [m]; local +Z points toward payloads."""
-
-    pad_spacing: float = 0.007
-    """Newton pad-center offsets from the tool center along local X and Y [m]."""
-
-    pad_radius: float = 0.004
-    """Newton pad radius [m]."""
+    class_type: type = SurfaceGripper

@@ -17,9 +17,6 @@ Reference:
 
 import math
 
-from isaaclab_isaacsim.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
-from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
@@ -33,7 +30,7 @@ ALLEGRO_HAND_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/WonikRobotics/AllegroHand/allegro_hand_instanceable.usd",
         activate_contact_sensors=False,
-        rigid_props=PhysxRigidBodyCfg(
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=True,
             retain_accelerations=False,
             enable_gyroscopic_forces=False,
@@ -43,27 +40,24 @@ ALLEGRO_HAND_CFG = ArticulationCfg(
             max_depenetration_velocity=1000.0,
             max_contact_impulse=1e32,
         ),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True,
-                solver_position_iteration_count=8,
-                solver_velocity_iteration_count=0,
-                sleep_threshold=0.005,
-                stabilization_threshold=0.0005,
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True,
+            solver_position_iteration_count=8,
+            solver_velocity_iteration_count=0,
+            sleep_threshold=0.005,
+            stabilization_threshold=0.0005,
+        ),
         # collision_props=sim_utils.CollisionPropertiesCfg(contact_offset=0.005, rest_offset=0.0),
     ),
     init_state=ArticulationCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.5),
-        rot=(0.283045, 0.683330, -0.621782, 0.257551),
+        rot=(0.257551, 0.283045, 0.683330, -0.621782),
         joint_pos={"^(?!thumb_joint_0).*": 0.0, "thumb_joint_0": 0.28},
     ),
     actuators={
         "fingers": ImplicitActuatorCfg(
             joint_names_expr=[".*"],
-            joint_effort_limit=0.5,
+            effort_limit_sim=0.5,
             stiffness=3.0,
             damping=0.1,
             friction=0.01,
@@ -72,38 +66,3 @@ ALLEGRO_HAND_CFG = ArticulationCfg(
     soft_joint_pos_limit_factor=1.0,
 )
 """Configuration of Allegro Hand robot."""
-
-
-ALLEGRO_FINGERTIP_BODY_NAMES: list[str] = [
-    "index_link_3",
-    "middle_link_3",
-    "ring_link_3",
-    "thumb_link_3",
-]
-"""Allegro Hand fingertip body names."""
-
-ALLEGRO_ACTUATED_JOINT_NAMES: list[str] = [
-    "index_joint_0",
-    "middle_joint_0",
-    "ring_joint_0",
-    "thumb_joint_0",
-    "index_joint_1",
-    "index_joint_2",
-    "index_joint_3",
-    "middle_joint_1",
-    "middle_joint_2",
-    "middle_joint_3",
-    "ring_joint_1",
-    "ring_joint_2",
-    "ring_joint_3",
-    "thumb_joint_1",
-    "thumb_joint_2",
-    "thumb_joint_3",
-]
-"""Allegro Hand actuated joint names, in the Direct task's actuation order."""
-
-
-ALLEGRO_HAND_FRICTION_REPLACEMENTS = {
-    "(index|middle|ring|thumb)_joint_[0-3]": (ALLEGRO_HAND_CFG.actuators["fingers"].friction, 0.0, 0.0)
-}
-"""OVPhysX legacy friction replacements matching the robot actuator efforts, in SI units."""

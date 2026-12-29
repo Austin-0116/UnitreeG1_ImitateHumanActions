@@ -7,7 +7,10 @@ import warnings
 from dataclasses import MISSING
 from typing import Literal
 
-from ...utils import configclass
+import isaaclab.terrains.trimesh.mesh_terrains as mesh_terrains
+import isaaclab.terrains.trimesh.utils as mesh_utils_terrains
+from isaaclab.utils import configclass
+
 from ..sub_terrain_cfg import SubTerrainBaseCfg
 
 """
@@ -19,14 +22,14 @@ Different trimesh terrain configurations.
 class MeshPlaneTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a plane mesh terrain."""
 
-    function: str = "{DIR}.mesh_terrains:flat_terrain"
+    function = mesh_terrains.flat_terrain
 
 
 @configclass
 class MeshPyramidStairsTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a pyramid stair mesh terrain."""
 
-    function: str = "{DIR}.mesh_terrains:pyramid_stairs_terrain"
+    function = mesh_terrains.pyramid_stairs_terrain
 
     border_width: float = 0.0
     """The width of the border around the terrain (in m). Defaults to 0.0.
@@ -60,14 +63,14 @@ class MeshInvertedPyramidStairsTerrainCfg(MeshPyramidStairsTerrainCfg):
         This is the same as :class:`MeshPyramidStairsTerrainCfg` except that the steps are inverted.
     """
 
-    function: str = "{DIR}.mesh_terrains:inverted_pyramid_stairs_terrain"
+    function = mesh_terrains.inverted_pyramid_stairs_terrain
 
 
 @configclass
 class MeshRandomGridTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a random grid mesh terrain."""
 
-    function: str = "{DIR}.mesh_terrains:random_grid_terrain"
+    function = mesh_terrains.random_grid_terrain
 
     grid_width: float = MISSING
     """The width of the grid cells (in m)."""
@@ -90,7 +93,7 @@ class MeshRandomGridTerrainCfg(SubTerrainBaseCfg):
 class MeshRailsTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with box rails as extrusions."""
 
-    function: str = "{DIR}.mesh_terrains:rails_terrain"
+    function = mesh_terrains.rails_terrain
 
     rail_thickness_range: tuple[float, float] = MISSING
     """The thickness of the inner and outer rails (in m)."""
@@ -106,7 +109,7 @@ class MeshRailsTerrainCfg(SubTerrainBaseCfg):
 class MeshPitTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with a pit that leads out of the pit."""
 
-    function: str = "{DIR}.mesh_terrains:pit_terrain"
+    function = mesh_terrains.pit_terrain
 
     pit_depth_range: tuple[float, float] = MISSING
     """The minimum and maximum height of the pit (in m)."""
@@ -122,7 +125,7 @@ class MeshPitTerrainCfg(SubTerrainBaseCfg):
 class MeshBoxTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with boxes (similar to a pyramid)."""
 
-    function: str = "{DIR}.mesh_terrains:box_terrain"
+    function = mesh_terrains.box_terrain
 
     box_height_range: tuple[float, float] = MISSING
     """The minimum and maximum height of the box (in m)."""
@@ -138,7 +141,7 @@ class MeshBoxTerrainCfg(SubTerrainBaseCfg):
 class MeshGapTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with a gap around the platform."""
 
-    function: str = "{DIR}.mesh_terrains:gap_terrain"
+    function = mesh_terrains.gap_terrain
 
     gap_width_range: tuple[float, float] = MISSING
     """The minimum and maximum width of the gap (in m)."""
@@ -151,7 +154,7 @@ class MeshGapTerrainCfg(SubTerrainBaseCfg):
 class MeshFloatingRingTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with a floating ring around the center."""
 
-    function: str = "{DIR}.mesh_terrains:floating_ring_terrain"
+    function = mesh_terrains.floating_ring_terrain
 
     ring_width_range: tuple[float, float] = MISSING
     """The minimum and maximum width of the ring (in m)."""
@@ -170,10 +173,10 @@ class MeshFloatingRingTerrainCfg(SubTerrainBaseCfg):
 class MeshStarTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a terrain with a star pattern."""
 
-    function: str = "{DIR}.mesh_terrains:star_terrain"
+    function = mesh_terrains.star_terrain
 
     num_bars: int = MISSING
-    """The number of bars per-side the star. Must be at least 2."""
+    """The number of bars per-side the star. Must be greater than 2."""
 
     bar_width_range: tuple[float, float] = MISSING
     """The minimum and maximum width of the bars in the star (in m)."""
@@ -183,19 +186,6 @@ class MeshStarTerrainCfg(SubTerrainBaseCfg):
 
     platform_width: float = 1.0
     """The width of the cylindrical platform at the center of the terrain. Defaults to 1.0."""
-
-
-@configclass
-class MeshFileTerrainCfg(SubTerrainBaseCfg):
-    """Configuration for a terrain loaded from a mesh file."""
-
-    function: str = "{DIR}.mesh_terrains:mesh_file_terrain"
-
-    mesh_path: str = MISSING
-    """The path to the mesh file, in any format that ``trimesh`` can load (for example, OBJ, STL, or PLY).
-
-    The mesh must be Z-up with coordinates in meters, and its footprint should fit within :attr:`size`.
-    """
 
 
 @configclass
@@ -211,7 +201,7 @@ class MeshRepeatedObjectsTerrainCfg(SubTerrainBaseCfg):
         height: float = MISSING
         """The height (along z) of the object (in m)."""
 
-    function: str = "{DIR}.mesh_terrains:repeated_objects_terrain"
+    function = mesh_terrains.repeated_objects_terrain
 
     object_type: Literal["cylinder", "box", "cone"] | callable = MISSING
     """The type of object to generate.
@@ -241,7 +231,7 @@ class MeshRepeatedObjectsTerrainCfg(SubTerrainBaseCfg):
     """
 
     platform_width: float = 1.0
-    """The width of the square platform at the center of the terrain. Defaults to 1.0."""
+    """The width of the cylindrical platform at the center of the terrain. Defaults to 1.0."""
 
     platform_height: float = -1.0
     """The height of the platform. Defaults to -1.0.
@@ -253,9 +243,7 @@ class MeshRepeatedObjectsTerrainCfg(SubTerrainBaseCfg):
         if self.max_height_noise is not None:
             warnings.warn(
                 "MeshRepeatedObjectsTerrainCfg: max_height_noise:float is deprecated and support will be removed in the"
-                " future. Use abs_height_noise:list[float] instead.",
-                FutureWarning,
-                stacklevel=2,
+                " future. Use abs_height_noise:list[float] instead."
             )
             self.abs_height_noise = (-self.max_height_noise, self.max_height_noise)
 
@@ -275,7 +263,7 @@ class MeshRepeatedPyramidsTerrainCfg(MeshRepeatedObjectsTerrainCfg):
         degrees: bool = True
         """Whether the angle is in degrees. Defaults to True."""
 
-    object_type: str = "{DIR}.utils:make_cone"
+    object_type = mesh_utils_terrains.make_cone
 
     object_params_start: ObjectCfg = MISSING
     """The object curriculum parameters at the start of the curriculum."""
@@ -299,7 +287,7 @@ class MeshRepeatedBoxesTerrainCfg(MeshRepeatedObjectsTerrainCfg):
         degrees: bool = True
         """Whether the angle is in degrees. Defaults to True."""
 
-    object_type: str = "{DIR}.utils:make_box"
+    object_type = mesh_utils_terrains.make_box
 
     object_params_start: ObjectCfg = MISSING
     """The box curriculum parameters at the start of the curriculum."""
@@ -317,13 +305,13 @@ class MeshRepeatedCylindersTerrainCfg(MeshRepeatedObjectsTerrainCfg):
         """Configuration for repeated cylinder."""
 
         radius: float = MISSING
-        """The radius of the cylinders (in m)."""
+        """The radius of the pyramids (in m)."""
         max_yx_angle: float = 0.0
         """The maximum angle along the y and x axis. Defaults to 0.0."""
         degrees: bool = True
         """Whether the angle is in degrees. Defaults to True."""
 
-    object_type: str = "{DIR}.utils:make_cylinder"
+    object_type = mesh_utils_terrains.make_cylinder
 
     object_params_start: ObjectCfg = MISSING
     """The box curriculum parameters at the start of the curriculum."""

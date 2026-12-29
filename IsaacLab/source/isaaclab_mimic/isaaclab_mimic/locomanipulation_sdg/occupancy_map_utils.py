@@ -201,8 +201,8 @@ free_thresh: {free_thresh}
             resolution (float): The resolution (meter/px) of the occupancy map.
             origin (tp.Tuple[float, float, float]): The origin of the occupancy map in world coordinates.
             negate (bool, optional): See "negate" in ROS occupancy map documentation. Defaults to False.
-            occupied_thresh (float, optional): Unused; every pixel that is not free (including unknown)
-                is treated as occupied. Defaults to ROS_OCCUPIED_THRESH_DEFAULT.
+            occupied_thresh (float, optional): The threshold to consider a value occupied.
+                Defaults to ROS_OCCUPIED_THRESH_DEFAULT.
             free_thresh (float, optional): The threshold to consider a value free. Defaults to
                 ROS_FREESPACE_THRESH_DEFAULT.
 
@@ -220,9 +220,7 @@ free_thresh: {free_thresh}
             data = 255 - data
 
         freespace_mask = data < free_thresh
-
-        # To handle unknown areas as occupied
-        occupied_mask = ~freespace_mask
+        occupied_mask = data > occupied_thresh
 
         return OccupancyMap.from_masks(
             freespace_mask=freespace_mask, occupied_mask=occupied_mask, resolution=resolution, origin=origin
@@ -404,11 +402,10 @@ free_thresh: {free_thresh}
     def buffered_meters(self, buffer_distance_meters: float) -> "OccupancyMap":
         """Get a buffered occupancy map by dilating the occupied regions.
 
-        See :meth:`buffered` for more details.
+        See OccupancyMap.buffer() for more details.
 
         Args:
-            buffer_distance_meters (float): Buffer radius [m], converted to an integer pixel radius
-                using the map resolution.
+            buffer_distance_meters (int): The buffer radius / distance in pixels.
 
         Returns:
             OccupancyMap: The buffered (aka: dilated / padded) occupancy map.
@@ -480,7 +477,10 @@ free_thresh: {free_thresh}
         x_px = int(pixel[0, 0])
         y_px = int(pixel[0, 1])
 
-        return self.check_pixel_in_bounds(x_px, y_px)
+        if (x_px < 0) or (x_px >= self.width_pixels()) or (y_px < 0) or (y_px >= self.height_pixels()):
+            return False
+
+        return True
 
     def check_world_point_in_freespace(self, point: Point2d) -> bool:
         """Check if a world coordinate is inside the freespace region of the occupancy map
@@ -499,21 +499,6 @@ free_thresh: {free_thresh}
         y_px = int(pixel[0, 1])
         freespace = self.freespace_mask()
         return bool(freespace[y_px, x_px])
-
-    def check_pixel_in_bounds(self, x_px: int, y_px: int) -> bool:
-        """Check if a pixel coordinate is inside the bounds of the occupancy map.
-
-        Args:
-            x_px (int): The x coordinate.
-            y_px (int): The y coordinate.
-
-        Returns:
-            bool: True if the coordinate is inside the bounds of the occupancy map.
-        """
-        if (x_px < 0) or (x_px >= self.width_pixels()) or (y_px < 0) or (y_px >= self.height_pixels()):
-            return False
-
-        return True
 
     def transformed(self, transform: np.ndarray) -> "OccupancyMap":
         return transform_occupancy_map(self, transform)
@@ -695,13 +680,10 @@ def occupancy_map_add_to_stage(
         draw = ImageDraw.Draw(image)
         line_coordinates = []
         path_pixels = occupancy_map.world_to_pixel_numpy(draw_path)
-        width_pixels = draw_path_line_width_meter / occupancy_map.resolution
-        circle_radius = int(width_pixels / 2)
         for i in range(len(path_pixels)):
-            x, y = int(path_pixels[i, 0]), int(path_pixels[i, 1])
-            line_coordinates.append(x)
-            line_coordinates.append(y)
-            draw.ellipse([x - circle_radius, y - circle_radius, x + circle_radius, y + circle_radius], fill="red")
+            line_coordinates.append(int(path_pixels[i, 0]))
+            line_coordinates.append(int(path_pixels[i, 1]))
+        width_pixels = draw_path_line_width_meter / occupancy_map.resolution
         draw.line(line_coordinates, fill="green", width=int(width_pixels / 2), joint="curve")
 
     # need to flip, ros uses inverted coordinates on y axis
@@ -714,7 +696,6 @@ def occupancy_map_add_to_stage(
     # Add model
     modelRoot = UsdGeom.Xform.Define(stage, path)
     Usd.ModelAPI(modelRoot).SetKind(Kind.Tokens.component)
-    UsdGeom.Imageable(modelRoot).MakeInvisible()
 
     # Add mesh
     mesh = UsdGeom.Mesh.Define(stage, os.path.join(path, "mesh"))

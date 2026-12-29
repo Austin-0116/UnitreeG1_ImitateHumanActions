@@ -5,723 +5,345 @@
 
 from __future__ import annotations
 
-import warnings
-from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-import numpy as np
 import torch
 import warp as wp
 
-from .warp import ProxyArray
-from .warp.index_kernel import selector_dtype
-from .warp.memory import resolve_ids
-from .warp.wrench import (
-    add_raw_wrench_buffers,
-    compose_wrench_to_body_frame,
-    make_reset_wrench,
-    make_write_wrench,
-)
+from isaaclab.utils.math import convert_quat
+from isaaclab.utils.warp.kernels import add_forces_and_torques_at_position, set_forces_and_torques_at_position
 
 if TYPE_CHECKING:
-    from ..assets import BaseArticulation, BaseRigidObject, BaseRigidObjectCollection
+    from isaaclab.assets import Articulation, RigidObject, RigidObjectCollection
 
 
 class WrenchComposer:
-    def __init__(
-        self,
-        asset: BaseArticulation | BaseRigidObject | BaseRigidObjectCollection,
-        *,
-        supports_world_at_com: bool = False,
-        on_first_use: Callable[[], None] | None = None,
-    ) -> None:
-        """Wrench composer with dual-buffer architecture.
+    def __init__(self, asset: Articulation | RigidObject | RigidObjectCollection) -> None:
+        """Wrench composer.
 
-        This class composes forces and torques applied to rigid bodies. Forces and torques can be
-        specified in either the global (world) frame or the local (body) frame. Internally, they are
-        stored in separate global and local input buffers. When the final composed wrench is needed,
-        the global contributions are rotated into the body frame and combined with the local
-        contributions to produce the output force and torque expressed in the body frame.
-
-        The dual-buffer architecture uses five input buffers:
-
-        - ``global_force_w``: Global forces [N] (world frame).
-        - ``global_torque_w``: Global torques [N·m] (world frame), including moment contributions
-          from positional forces (``cross(P, F)``).
-        - ``global_force_at_com_w``: Global forces [N] applied at the body's CoM (world frame, no positional torque).
-        - ``local_force_b``: Local forces [N] (body frame).
-        - ``local_torque_b``: Local torques [N·m] (body frame).
-
-        And two output buffers:
-
-        - ``out_force_b``: Composed force [N] in body frame.
-        - ``out_torque_b``: Composed torque [N·m] in body frame.
+        This class is used to compose forces and torques at the body's link frame.
+        It can compose global wrenches and local wrenches. The result is always in the link frame of the body.
 
         Args:
-            asset: Asset to use.
-            supports_world_at_com: Whether the consumer can apply a world-frame wrench at the body's
-                center of mass. When False, :meth:`get_forces_and_torques` always returns a body-frame
-                wrench. Defaults to False.
-            on_first_use: Called at the first write of forces or torques, e.g. to capture the step again with the
-                wrench work. Defaults to None.
+            asset: Asset to use. Defaults to None.
         """
         self.num_envs = asset.num_instances
-        self.num_bodies = asset.num_bodies
+        # Avoid isinstance to prevent circular import issues, use attribute presence instead.
+        if hasattr(asset, "num_bodies"):
+            self.num_bodies = asset.num_bodies
+        else:
+            self.num_bodies = asset.num_objects
         self.device = asset.device
         self._asset = asset
         self._active = False
-        self._dirty = False
-        self._used = False
-        self._on_first_use = on_first_use
-        self._supports_world_at_com = supports_world_at_com
-        # Conservative until a full reset; partial resets do not scan the remaining buffers.
-        self._has_local_wrench = False
-        self._has_global_wrench = False
-        self._has_global_positions = False
 
-        # -- Input buffers (5 total) --
-        self._global_force_w = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-        self._global_torque_w = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-        self._global_force_at_com_w = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-        self._local_force_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-        self._local_torque_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
+        # Avoid isinstance here due to potential circular import issues; check by attribute presence instead.
+        if hasattr(self._asset.data, "body_link_pos_w") and hasattr(self._asset.data, "body_link_quat_w"):
+            self._get_link_position_fn = lambda a=self._asset: a.data.body_link_pos_w[..., :3]
+            self._get_link_quaternion_fn = lambda a=self._asset: a.data.body_link_quat_w[..., :4]
+        elif hasattr(self._asset.data, "object_link_pos_w") and hasattr(self._asset.data, "object_link_quat_w"):
+            self._get_link_position_fn = lambda a=self._asset: a.data.object_link_pos_w[..., :3]
+            self._get_link_quaternion_fn = lambda a=self._asset: a.data.object_link_quat_w[..., :4]
+        else:
+            raise ValueError(f"Unsupported asset type: {self._asset.__class__.__name__}")
 
-        # -- Output buffers (2 total) --
-        self._out_force_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-        self._out_torque_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
-
-        # ProxyArray caches for the output buffers, exposed via the public properties.
-        self._out_force_b_ta = ProxyArray(self._out_force_b)
-        self._out_torque_b_ta = ProxyArray(self._out_torque_b)
-
-        # -- Index / mask helper arrays --
-        self._ALL_ENV_INDICES = wp.array(np.arange(self.num_envs, dtype=np.int32), dtype=wp.int32, device=self.device)
-        self._ALL_BODY_INDICES = wp.array(
-            np.arange(self.num_bodies, dtype=np.int32), dtype=wp.int32, device=self.device
+        # Create buffers
+        self._composed_force_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
+        self._composed_torque_b = wp.zeros((self.num_envs, self.num_bodies), dtype=wp.vec3f, device=self.device)
+        self._ALL_ENV_INDICES_WP = wp.from_torch(
+            torch.arange(self.num_envs, dtype=torch.int32, device=self.device), dtype=wp.int32
         )
-        self._ALL_ENV_MASK = wp.ones((self.num_envs), dtype=wp.bool, device=self.device)
-        self._ALL_BODY_MASK = wp.ones((self.num_bodies), dtype=wp.bool, device=self.device)
+        self._ALL_BODY_INDICES_WP = wp.from_torch(
+            torch.arange(self.num_bodies, dtype=torch.int32, device=self.device), dtype=wp.int32
+        )
 
-    # ------------------------------------------------------------------
-    # Properties
-    # ------------------------------------------------------------------
+        # Pinning the composed force and torque to the torch tensor to avoid copying the data to the torch tensor
+        self._composed_force_b_torch = wp.to_torch(self._composed_force_b)
+        self._composed_torque_b_torch = wp.to_torch(self._composed_torque_b)
+        # Pinning the environment and body indices to the torch tensor to allow for slicing.
+        self._ALL_ENV_INDICES_TORCH = wp.to_torch(self._ALL_ENV_INDICES_WP)
+        self._ALL_BODY_INDICES_TORCH = wp.to_torch(self._ALL_BODY_INDICES_WP)
+
+        # Flag to check if the link poses have been updated.
+        self._link_poses_updated = False
 
     @property
     def active(self) -> bool:
-        """Whether the wrench composer is active (has pending forces/torques).
-
-        Set to ``True`` when any ``add_*`` or ``set_*`` method writes data. Cleared only by a
-        full :meth:`reset` call (no arguments). Partial resets (with ``env_ids`` or ``env_mask``)
-        do **not** clear this flag because checking whether all environments are zero would
-        require scanning the buffers, defeating the purpose of a cheap guard.
-
-        This means the flag may remain ``True`` even if all buffers are zero after partial resets.
-        This is by design: the cost of an unnecessary compose + apply on zero data is negligible
-        compared to scanning the buffers every frame.
-        """
+        """Whether the wrench composer is active."""
         return self._active
 
     @property
-    def pending(self) -> bool:
-        """Whether a writer must apply the wrench now: :attr:`active`, or always while recording after first use.
+    def composed_force(self) -> wp.array:
+        """Composed force at the body's link frame.
 
-        Recorded wrench work does not depend on host flags; every replay adds, composes and clears the buffers.
-        """
-        return self._recording or self._active
-
-    @property
-    def _recording(self) -> bool:
-        """Whether a CUDA graph is recording this composer's work after its first write."""
-        return self._used and wp.get_device(self.device).is_capturing
-
-    @property
-    def global_force_w(self) -> wp.array:
-        """Global force buffer [N] (world frame), dtype ``wp.vec3f``. Shape: ``(num_envs, num_bodies)``.
-
-        .. note::
-            This returns the underlying buffer reference for read-only inspection. Writing to it
-            directly bypasses the dirty flag and may produce stale output buffers. Use the
-            ``add_*`` or ``set_*`` methods to modify forces.
-        """
-        return self._global_force_w
-
-    @property
-    def global_torque_w(self) -> wp.array:
-        """Global torque buffer [N·m] (world frame), dtype ``wp.vec3f``. Shape: ``(num_envs, num_bodies)``.
-
-        Stores user-supplied torques plus moment contributions from positional forces (``cross(P, F)``).
-
-        .. note::
-            Read-only reference. See :attr:`global_force_w` for caveats on direct writes.
-        """
-        return self._global_torque_w
-
-    @property
-    def global_force_at_com_w(self) -> wp.array:
-        """Global force at body's CoM buffer [N] (world frame, no positional torque).
-
-        dtype ``wp.vec3f``. Shape: ``(num_envs, num_bodies)``.
-
-        .. note::
-            Read-only reference. See :attr:`global_force_w` for caveats on direct writes.
-        """
-        return self._global_force_at_com_w
-
-    @property
-    def local_force_b(self) -> wp.array:
-        """Local force buffer [N] (body frame), dtype ``wp.vec3f``. Shape: ``(num_envs, num_bodies)``.
-
-        .. note::
-            Read-only reference. See :attr:`global_force_w` for caveats on direct writes.
-        """
-        return self._local_force_b
-
-    @property
-    def local_torque_b(self) -> wp.array:
-        """Local torque buffer [N·m] (body frame), dtype ``wp.vec3f``. Shape: ``(num_envs, num_bodies)``.
-
-        .. note::
-            Read-only reference. See :attr:`global_force_w` for caveats on direct writes.
-        """
-        return self._local_torque_b
-
-    @property
-    def out_force_b(self) -> ProxyArray:
-        """Composed output force [N] in the body frame.
-
-        Shape is ``(num_envs, num_bodies)``, dtype = ``wp.vec3f``. In torch this resolves to
-        ``(num_envs, num_bodies, 3)``. Use ``.warp`` for the underlying :class:`wp.array` or
-        ``.torch`` for a cached zero-copy :class:`torch.Tensor` view.
-
-        Triggers composition from input buffers if dirty.
-        """
-        self._ensure_composed()
-        return self._out_force_b_ta
-
-    @property
-    def out_torque_b(self) -> ProxyArray:
-        """Composed output torque [N·m] in the body frame.
-
-        Shape is ``(num_envs, num_bodies)``, dtype = ``wp.vec3f``. In torch this resolves to
-        ``(num_envs, num_bodies, 3)``. Use ``.warp`` for the underlying :class:`wp.array` or
-        ``.torch`` for a cached zero-copy :class:`torch.Tensor` view.
-
-        Triggers composition from input buffers if dirty.
-        """
-        self._ensure_composed()
-        return self._out_torque_b_ta
-
-    @property
-    def composed_force(self) -> ProxyArray:
-        """Composed force in the body frame.
-
-        .. deprecated:: 4.5.33
-            Use :attr:`out_force_b` instead.
-        """
-        warnings.warn(
-            "The property 'composed_force' is deprecated. Use 'out_force_b' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.out_force_b
-
-    @property
-    def composed_torque(self) -> ProxyArray:
-        """Composed torque in the body frame.
-
-        .. deprecated:: 4.5.33
-            Use :attr:`out_torque_b` instead.
-        """
-        warnings.warn(
-            "The property 'composed_torque' is deprecated. Use 'out_torque_b' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.out_torque_b
-
-    # ------------------------------------------------------------------
-    # Public methods
-    # ------------------------------------------------------------------
-
-    def add_forces_and_torques_index(
-        self,
-        forces: wp.array | torch.Tensor | None = None,
-        torques: wp.array | torch.Tensor | None = None,
-        positions: wp.array | torch.Tensor | None = None,
-        body_ids: Sequence[int] | torch.Tensor | wp.array | slice | None = None,
-        env_ids: torch.Tensor | None = None,
-        is_global: bool = False,
-    ):
-        """Add forces and torques into the input buffers using index-based selection.
-
-        Accumulates onto whatever is already in the buffers. The result is always composed into the
-        body frame when the output properties are accessed.
-
-        Args:
-            forces: Forces [N]. Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            torques: Torques [N·m]. Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            positions: The positions [m] at which forces act. If `is_global` is True, these are global
-                positions expressed in the world frame. If `is_global` is False, these are offsets from the
-                body's CoM expressed in the body frame. If None, forces are assumed to act at the body's
-                CoM, independent of the `is_global` flag.
-                Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            body_ids: Body indices. Defaults to None (all bodies).
-            env_ids: Environment indices. Defaults to None (all environments).
-            is_global: Whether the forces and torques are expressed in the global world frame or the local body frame.
-                Defaults to False.
-        """
-        env_ids = self._resolve_env_ids(env_ids)
-        body_ids = self._resolve_body_ids(body_ids)
-        if forces is None and torques is None:
-            warnings.warn(
-                "No forces or torques provided. No force will be added.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-
-        force_buffer, torque_buffer = self._prepare_write(forces, positions, is_global)
-        wp.launch(
-            make_write_wrench(selector_dtype(env_ids), selector_dtype(body_ids), accumulate=True),
-            dim=(env_ids.shape[0], body_ids.shape[0]),
-            inputs=[
-                env_ids,
-                body_ids,
-                forces,
-                torques,
-                positions,
-                force_buffer,
-                torque_buffer,
-            ],
-            device=self.device,
-        )
-
-    def set_forces_and_torques_index(
-        self,
-        forces: wp.array | torch.Tensor | None = None,
-        torques: wp.array | torch.Tensor | None = None,
-        positions: wp.array | torch.Tensor | None = None,
-        body_ids: Sequence[int] | torch.Tensor | wp.array | slice | None = None,
-        env_ids: wp.array | torch.Tensor | None = None,
-        is_global: bool = False,
-    ):
-        """Set forces and torques into the input buffers using index-based selection.
-
-        Resets the specified environments first, then writes the new values. This replaces any
-        previously accumulated forces/torques for the targeted environments while leaving other
-        environments untouched.
-
-        Args:
-            forces: Forces [N]. Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            torques: Torques [N·m]. Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            positions: The positions [m] at which forces act. If `is_global` is True, these are global
-                positions expressed in the world frame. If `is_global` is False, these are offsets from the
-                body's CoM expressed in the body frame. If None, forces are assumed to act at the body's
-                CoM, independent of the `is_global` flag.
-                Shape: (len(env_ids), len(body_ids), 3). Defaults to None.
-            body_ids: Body indices. Defaults to None (all bodies).
-            env_ids: Environment indices. Defaults to None (all environments).
-            is_global: Whether the forces and torques are expressed in the global world frame or the local body frame.
-                Defaults to False.
-        """
-        env_ids = self._resolve_env_ids(env_ids)
-        body_ids = self._resolve_body_ids(body_ids)
-        if forces is None and torques is None:
-            warnings.warn(
-                "No forces or torques provided. No force will be set.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-
-        # Clear input buffers for the targeted environments before writing
-        self.reset(env_ids=env_ids)
-
-        force_buffer, torque_buffer = self._prepare_write(forces, positions, is_global)
-        wp.launch(
-            make_write_wrench(selector_dtype(env_ids), selector_dtype(body_ids)),
-            dim=(env_ids.shape[0], body_ids.shape[0]),
-            inputs=[
-                env_ids,
-                body_ids,
-                forces,
-                torques,
-                positions,
-                force_buffer,
-                torque_buffer,
-            ],
-            device=self.device,
-        )
-
-    def add_forces_and_torques_mask(
-        self,
-        forces: wp.array | torch.Tensor | None = None,
-        torques: wp.array | torch.Tensor | None = None,
-        positions: wp.array | torch.Tensor | None = None,
-        body_mask: wp.array | torch.Tensor | None = None,
-        env_mask: wp.array | torch.Tensor | None = None,
-        is_global: bool = False,
-    ):
-        """Add forces and torques into the input buffers using mask-based selection.
-
-        Accumulates onto whatever is already in the buffers.
-
-        Args:
-            forces: Forces [N]. Shape: (num_envs, num_bodies, 3). Defaults to None.
-            torques: Torques [N·m]. Shape: (num_envs, num_bodies, 3). Defaults to None.
-            positions: The positions [m] at which forces act. If `is_global` is True, these are global
-                positions expressed in the world frame. If `is_global` is False, these are offsets from the
-                body's CoM expressed in the body frame. If None, forces are assumed to act at the body's
-                CoM, independent of the `is_global` flag.
-                Shape: (num_envs, num_bodies, 3). Defaults to None.
-            body_mask: Body mask. Shape: (num_bodies,). Defaults to None (all bodies).
-            env_mask: Environment mask. Shape: (num_envs,). Defaults to None (all environments).
-            is_global: Whether the forces and torques are expressed in the global world frame or the local body frame.
-                Defaults to False.
-        """
-        if env_mask is None:
-            env_mask = self._ALL_ENV_MASK
-        if body_mask is None:
-            body_mask = self._ALL_BODY_MASK
-        if forces is None and torques is None:
-            warnings.warn(
-                "No forces or torques provided. No force will be added.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-
-        force_buffer, torque_buffer = self._prepare_write(forces, positions, is_global)
-        wp.launch(
-            make_write_wrench(accumulate=True),
-            dim=(self.num_envs, self.num_bodies),
-            inputs=[
-                env_mask,
-                body_mask,
-                forces,
-                torques,
-                positions,
-                force_buffer,
-                torque_buffer,
-            ],
-            device=self.device,
-        )
-
-    def set_forces_and_torques_mask(
-        self,
-        forces: wp.array | torch.Tensor | None = None,
-        torques: wp.array | torch.Tensor | None = None,
-        positions: wp.array | torch.Tensor | None = None,
-        body_mask: wp.array | torch.Tensor | None = None,
-        env_mask: wp.array | torch.Tensor | None = None,
-        is_global: bool = False,
-    ):
-        """Set forces and torques into the input buffers using mask-based selection.
-
-        Resets the masked environments first, then writes the new values. This replaces any
-        previously accumulated forces/torques for the masked environments while leaving other
-        environments untouched.
-
-        Args:
-            forces: Forces [N]. Shape: (num_envs, num_bodies, 3). Defaults to None.
-            torques: Torques [N·m]. Shape: (num_envs, num_bodies, 3). Defaults to None.
-            positions: The positions [m] at which forces act. If `is_global` is True, these are global
-                positions expressed in the world frame. If `is_global` is False, these are offsets from the
-                body's CoM expressed in the body frame. If None, forces are assumed to act at the body's
-                CoM, independent of the `is_global` flag.
-                Shape: (num_envs, num_bodies, 3). Defaults to None.
-            body_mask: Body mask. Shape: (num_bodies,). Defaults to None (all bodies).
-            env_mask: Environment mask. Shape: (num_envs,). Defaults to None (all environments).
-            is_global: Whether the forces and torques are expressed in the global world frame or the local body frame.
-                Defaults to False.
-        """
-        if env_mask is None:
-            env_mask = self._ALL_ENV_MASK
-        if body_mask is None:
-            body_mask = self._ALL_BODY_MASK
-        if forces is None and torques is None:
-            warnings.warn(
-                "No forces or torques provided. No force will be set.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-
-        # Clear input buffers for the masked environments before writing
-        self.reset(env_mask=env_mask)
-
-        force_buffer, torque_buffer = self._prepare_write(forces, positions, is_global)
-        wp.launch(
-            make_write_wrench(),
-            dim=(self.num_envs, self.num_bodies),
-            inputs=[
-                env_mask,
-                body_mask,
-                forces,
-                torques,
-                positions,
-                force_buffer,
-                torque_buffer,
-            ],
-            device=self.device,
-        )
-
-    def add_raw_buffers_from(self, other: WrenchComposer):
-        """Add another composer's raw input buffers into this composer's input buffers.
-
-        This performs element-wise addition of all five input buffers from ``other`` into ``self``.
-        Useful for combining wrenches from multiple sources before composition.
-
-        Args:
-            other: Another WrenchComposer whose input buffers will be added into this one.
-        """
-        if not other._active and not self._recording:
-            return
-        if __debug__:
-            if other.num_envs != self.num_envs or other.num_bodies != self.num_bodies:
-                raise ValueError(
-                    f"Cannot add buffers from composer with shape ({other.num_envs}, {other.num_bodies}) "
-                    f"into composer with shape ({self.num_envs}, {self.num_bodies})."
-                )
-
-        self._mark_active()
-        self._has_local_wrench = self._has_local_wrench or other._has_local_wrench
-        self._has_global_wrench = self._has_global_wrench or other._has_global_wrench
-        self._has_global_positions = self._has_global_positions or other._has_global_positions
-
-        wp.launch(
-            add_raw_wrench_buffers,
-            dim=(self.num_envs, self.num_bodies),
-            inputs=[
-                other._global_force_w,
-                other._global_torque_w,
-                other._global_force_at_com_w,
-                other._local_force_b,
-                other._local_torque_b,
-                self._global_force_w,
-                self._global_torque_w,
-                self._global_force_at_com_w,
-                self._local_force_b,
-                self._local_torque_b,
-            ],
-            device=self.device,
-        )
-
-    def compose_to_body_frame(self):
-        """Compose the five input buffers into the two output buffers in body frame.
-
-        This corrects world-frame torques for the body's CoM position, rotates global forces and torques into the
-        body frame, then adds local-frame contributions. After this call, ``out_force_b`` and ``out_torque_b``
-        contain the final composed wrench.
-
-        The dirty flag is cleared after composition.
-        """
-        wp.launch(
-            compose_wrench_to_body_frame,
-            dim=(self.num_envs, self.num_bodies),
-            inputs=[
-                self._global_force_w,
-                self._global_torque_w,
-                self._global_force_at_com_w,
-                self._local_force_b,
-                self._local_torque_b,
-                self._asset.data.body_com_pos_w,
-                self._asset.data.body_link_quat_w,
-                self._out_force_b,
-                self._out_torque_b,
-            ],
-            device=self.device,
-        )
-        self._dirty = False
-
-    def get_forces_and_torques(self) -> tuple[wp.array, wp.array, bool]:
-        """Get the buffered forces and torques in a frame the consumer accepts.
-
-        Composition into the body frame reads the body poses, which on some backends forces a
-        kinematics update. That work is unnecessary when the buffered wrench is already in a frame
-        the consumer accepts: an all-local wrench is its own body-frame composition, and an
-        all-global-at-CoM wrench can be used directly by a consumer that accepts a world frame.
-
-        The eligibility state is conservative after a partial :meth:`reset`: it may keep composing
-        even when the selected reset removed every contribution that made composition necessary. A
-        full :meth:`reset` restores it. This never changes the resulting wrench, only the cost.
+        .. note:: If some of the forces are applied in the global frame, the composed force will be in the link frame
+        of the body.
 
         Returns:
-            Force [N], torque [N·m], and ``is_global``: True for world-frame vectors, False for
-            body-frame vectors. Both representations apply the force at the body's CoM. Shapes are
-            ``(num_envs, num_bodies)`` with dtype ``wp.vec3f``. The arrays are owned by the composer
-            and stay valid until the next mutating call.
+            wp.array: Composed force at the body's link frame. (num_envs, num_bodies, 3)
         """
-        if self._recording:
-            self.compose_to_body_frame()
-            return self._out_force_b, self._out_torque_b, False
-        if not self._has_global_wrench:
-            return self._local_force_b, self._local_torque_b, False
-        if self._supports_world_at_com and not self._has_local_wrench and not self._has_global_positions:
-            return self._global_force_at_com_w, self._global_torque_w, True
-        # The fallback depends on the live body pose, even when the input buffers are unchanged.
-        self.compose_to_body_frame()
-        return self._out_force_b, self._out_torque_b, False
+        return self._composed_force_b
 
-    def reset(
-        self,
-        env_ids: wp.array | torch.Tensor | Sequence[int] | slice | None = None,
-        env_mask: wp.array | None = None,
-    ):
-        """Reset the wrench composer buffers.
+    @property
+    def composed_torque(self) -> wp.array:
+        """Composed torque at the body's link frame.
 
-        With no selection or ``env_ids=slice(None)``, zeros all seven buffers (5 input + 2 output) and clears all
-        flags. Other ``env_ids`` or ``env_mask`` values perform a partial reset on the specified environments using
-        the reset kernels. An inactive composer already holds zero buffers, so any reset of it is a no-op.
+        .. note:: If some of the torques are applied in the global frame, the composed torque will be in the link frame
+        of the body.
 
-        .. caution:: If both ``env_ids`` and ``env_mask`` are provided, the mask is used: the kernels take it.
-
-        Args:
-            env_ids: Environment indices. Defaults to None (all environments).
-            env_mask: Environment mask. Defaults to None (all environments).
+        Returns:
+            wp.array: Composed torque at the body's link frame. (num_envs, num_bodies, 3)
         """
-        if not self._active and not self._recording:
-            return
-        full_reset = env_mask is None and (env_ids is None or (isinstance(env_ids, slice) and env_ids == slice(None)))
-        if full_reset:
-            # Full reset: zero all 7 buffers
-            self._global_force_w.zero_()
-            self._global_torque_w.zero_()
-            self._global_force_at_com_w.zero_()
-            self._local_force_b.zero_()
-            self._local_torque_b.zero_()
-            self._out_force_b.zero_()
-            self._out_torque_b.zero_()
-            self._active = False
-            self._dirty = False
-            self._has_local_wrench = False
-            self._has_global_wrench = False
-            self._has_global_positions = False
-        else:
-            selection = env_mask if env_mask is not None else self._resolve_env_ids(env_ids)
-            dtype = wp.bool if env_mask is not None else selector_dtype(selection)
-            wp.launch(
-                make_reset_wrench(dtype),
-                dim=(selection.shape[0], self.num_bodies),
-                inputs=[
-                    selection,
-                    self._global_force_w,
-                    self._global_torque_w,
-                    self._global_force_at_com_w,
-                    self._local_force_b,
-                    self._local_torque_b,
-                    self._out_force_b,
-                    self._out_torque_b,
-                ],
-                device=self.device,
-            )
-            self._dirty = True
+        return self._composed_torque_b
 
-    # ------------------------------------------------------------------
-    # Deprecated methods
-    # ------------------------------------------------------------------
+    @property
+    def composed_force_as_torch(self) -> torch.Tensor:
+        """Composed force at the body's link frame as torch tensor.
+
+        .. note:: If some of the forces are applied in the global frame, the composed force will be in the link frame
+        of the body.
+
+        Returns:
+            torch.Tensor: Composed force at the body's link frame. (num_envs, num_bodies, 3)
+        """
+        return self._composed_force_b_torch
+
+    @property
+    def composed_torque_as_torch(self) -> torch.Tensor:
+        """Composed torque at the body's link frame as torch tensor.
+
+        .. note:: If some of the torques are applied in the global frame, the composed torque will be in the link frame
+        of the body.
+
+        Returns:
+            torch.Tensor: Composed torque at the body's link frame. (num_envs, num_bodies, 3)
+        """
+        return self._composed_torque_b_torch
 
     def add_forces_and_torques(
         self,
         forces: wp.array | torch.Tensor | None = None,
         torques: wp.array | torch.Tensor | None = None,
         positions: wp.array | torch.Tensor | None = None,
-        body_ids: Sequence[int] | torch.Tensor | wp.array | slice | None = None,
-        env_ids: torch.Tensor | None = None,
+        body_ids: wp.array | torch.Tensor | None = None,
+        env_ids: wp.array | torch.Tensor | None = None,
         is_global: bool = False,
     ):
-        """Deprecated, same as :meth:`add_forces_and_torques_index`.
+        """Add forces and torques to the composed force and torque.
 
-        .. deprecated:: 4.5.33
-            Use :meth:`add_forces_and_torques_index` instead.
+        Composed force and torque are the sum of all the forces and torques applied to the body.
+        It can compose global wrenches and local wrenches. The result is always in the link frame of the body.
+
+        The user can provide any combination of forces, torques, and positions.
+
+        .. note:: Users may want to call `reset` function after every simulation step to ensure no force is carried
+        over to the next step. However, this may not necessary if the user calls `set_forces_and_torques` function
+        instead of `add_forces_and_torques`.
+
+        Args:
+            forces: Forces. (num_envs, num_bodies, 3). Defaults to None.
+            torques: Torques. (num_envs, num_bodies, 3). Defaults to None.
+            positions: Positions. (num_envs, num_bodies, 3). Defaults to None.
+            body_ids: Body ids. (num_envs, num_bodies). Defaults to None (all bodies).
+            env_ids: Environment ids. (num_envs). Defaults to None (all environments).
+            is_global: Whether the forces and torques are applied in the global frame. Defaults to False.
+
+        Raises:
+            ValueError: If the type of the input is not supported.
+            ValueError: If the input is a slice and it is not None.
         """
-        warnings.warn(
-            "The function 'add_forces_and_torques' is deprecated. Please use 'add_forces_and_torques_index' instead.",
-            DeprecationWarning,
-            stacklevel=2,
+        # Resolve all indices
+        # -- env_ids
+        if env_ids is None:
+            env_ids = self._ALL_ENV_INDICES_WP
+        elif isinstance(env_ids, torch.Tensor):
+            env_ids = wp.from_torch(env_ids.to(torch.int32), dtype=wp.int32)
+        elif isinstance(env_ids, list):
+            env_ids = wp.array(env_ids, dtype=wp.int32, device=self.device)
+        elif isinstance(env_ids, slice):
+            if env_ids == slice(None):
+                env_ids = self._ALL_ENV_INDICES_WP
+            else:
+                raise ValueError(f"Doesn't support slice input for env_ids: {env_ids}")
+        # -- body_ids
+        if body_ids is None:
+            body_ids = self._ALL_BODY_INDICES_WP
+        elif isinstance(body_ids, torch.Tensor):
+            body_ids = wp.from_torch(body_ids.to(torch.int32), dtype=wp.int32)
+        elif isinstance(body_ids, list):
+            body_ids = wp.array(body_ids, dtype=wp.int32, device=self.device)
+        elif isinstance(body_ids, slice):
+            if body_ids == slice(None):
+                body_ids = self._ALL_BODY_INDICES_WP
+            else:
+                raise ValueError(f"Doesn't support slice input for body_ids: {body_ids}")
+
+        # Resolve remaining inputs
+        # -- don't launch if no forces or torques are provided
+        if forces is None and torques is None:
+            return
+        if isinstance(forces, torch.Tensor):
+            forces = wp.from_torch(forces, dtype=wp.vec3f)
+        if isinstance(torques, torch.Tensor):
+            torques = wp.from_torch(torques, dtype=wp.vec3f)
+        if isinstance(positions, torch.Tensor):
+            positions = wp.from_torch(positions, dtype=wp.vec3f)
+
+        # Get the link positions and quaternions
+        if not self._link_poses_updated:
+            self._link_positions = wp.from_torch(self._get_link_position_fn().clone(), dtype=wp.vec3f)
+            self._link_quaternions = wp.from_torch(
+                convert_quat(self._get_link_quaternion_fn().clone(), to="xyzw"), dtype=wp.quatf
+            )
+            self._link_poses_updated = True
+
+        # Set the active flag to true
+        self._active = True
+
+        wp.launch(
+            add_forces_and_torques_at_position,
+            dim=(env_ids.shape[0], body_ids.shape[0]),
+            inputs=[
+                env_ids,
+                body_ids,
+                forces,
+                torques,
+                positions,
+                self._link_positions,
+                self._link_quaternions,
+                self._composed_force_b,
+                self._composed_torque_b,
+                is_global,
+            ],
+            device=self.device,
         )
-        self.add_forces_and_torques_index(forces, torques, positions, body_ids, env_ids, is_global)
 
     def set_forces_and_torques(
         self,
         forces: wp.array | torch.Tensor | None = None,
         torques: wp.array | torch.Tensor | None = None,
         positions: wp.array | torch.Tensor | None = None,
-        body_ids: Sequence[int] | torch.Tensor | wp.array | slice | None = None,
+        body_ids: wp.array | torch.Tensor | None = None,
         env_ids: wp.array | torch.Tensor | None = None,
         is_global: bool = False,
     ):
-        """Deprecated, same as :meth:`set_forces_and_torques_index`.
+        """Set forces and torques to the composed force and torque.
 
-        .. deprecated:: 4.5.33
-            Use :meth:`set_forces_and_torques_index` instead.
+        Composed force and torque are the sum of all the forces and torques applied to the body.
+        It can compose global wrenches and local wrenches. The result is always in the link frame of the body.
+
+        The user can provide any combination of forces, torques, and positions.
+
+        Args:
+            forces: Forces. (num_envs, num_bodies, 3). Defaults to None.
+            torques: Torques. (num_envs, num_bodies, 3). Defaults to None.
+            positions: Positions. (num_envs, num_bodies, 3). Defaults to None.
+            body_ids: Body ids. (num_envs, num_bodies). Defaults to None (all bodies).
+            env_ids: Environment ids. (num_envs). Defaults to None (all environments).
+            is_global: Whether the forces and torques are applied in the global frame. Defaults to False.
+
+        Raises:
+            ValueError: If the type of the input is not supported.
+            ValueError: If the input is a slice and it is not None.
         """
-        warnings.warn(
-            "The function 'set_forces_and_torques' is deprecated. Please use 'set_forces_and_torques_index' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        self.set_forces_and_torques_index(forces, torques, positions, body_ids, env_ids, is_global)
+        # Resolve all indices
+        # -- env_ids
+        if env_ids is None:
+            env_ids = self._ALL_ENV_INDICES_WP
+        elif isinstance(env_ids, torch.Tensor):
+            env_ids = wp.from_torch(env_ids.to(torch.int32), dtype=wp.int32)
+        elif isinstance(env_ids, list):
+            env_ids = wp.array(env_ids, dtype=wp.int32, device=self.device)
+        elif isinstance(env_ids, slice):
+            if env_ids == slice(None):
+                env_ids = self._ALL_ENV_INDICES_WP
+            else:
+                raise ValueError(f"Doesn't support slice input for env_ids: {env_ids}")
+        # -- body_ids
+        if body_ids is None:
+            body_ids = self._ALL_BODY_INDICES_WP
+        elif isinstance(body_ids, torch.Tensor):
+            body_ids = wp.from_torch(body_ids.to(torch.int32), dtype=wp.int32)
+        elif isinstance(body_ids, list):
+            body_ids = wp.array(body_ids, dtype=wp.int32, device=self.device)
+        elif isinstance(body_ids, slice):
+            if body_ids == slice(None):
+                body_ids = self._ALL_BODY_INDICES_WP
+            else:
+                raise ValueError(f"Doesn't support slice input for body_ids: {body_ids}")
+        # Resolve remaining inputs
+        # -- don't launch if no forces or torques are provided
+        if forces is None and torques is None:
+            return
+        if forces is None:
+            forces = wp.empty((0, 0), dtype=wp.vec3f, device=self.device)
+        elif isinstance(forces, torch.Tensor):
+            forces = wp.from_torch(forces, dtype=wp.vec3f)
+        if torques is None:
+            torques = wp.empty((0, 0), dtype=wp.vec3f, device=self.device)
+        elif isinstance(torques, torch.Tensor):
+            torques = wp.from_torch(torques, dtype=wp.vec3f)
+        if positions is None:
+            positions = wp.empty((0, 0), dtype=wp.vec3f, device=self.device)
+        elif isinstance(positions, torch.Tensor):
+            positions = wp.from_torch(positions, dtype=wp.vec3f)
 
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
+        # Get the link positions and quaternions
+        if not self._link_poses_updated:
+            self._link_positions = wp.from_torch(self._get_link_position_fn().clone(), dtype=wp.vec3f)
+            self._link_quaternions = wp.from_torch(
+                convert_quat(self._get_link_quaternion_fn().clone(), to="xyzw"), dtype=wp.quatf
+            )
+            self._link_poses_updated = True
 
-    def _prepare_write(self, forces, positions, is_global: bool) -> tuple[wp.array, wp.array]:
-        """Mark pending contributions and select buffers without reading device values.
-
-        Frame and argument presence are launch-time choices, fixed during graph capture.
-        Selection contents and force/torque values remain device inputs on every replay.
-        """
-        self._mark_active()
-        if is_global:
-            self._has_global_wrench = True
-            self._has_global_positions = self._has_global_positions or (forces is not None and positions is not None)
-            force = self._global_force_w if positions is not None else self._global_force_at_com_w
-            return force, self._global_torque_w
-        self._has_local_wrench = True
-        return self._local_force_b, self._local_torque_b
-
-    def _mark_active(self) -> None:
-        """Mark pending contributions, calling :attr:`_on_first_use` at the first one."""
+        # Set the active flag to true
         self._active = True
-        self._dirty = True
-        if not self._used:
-            self._used = True
-            if self._on_first_use is not None:
-                self._on_first_use()
 
-    def _resolve_env_ids(self, env_ids: wp.array | torch.Tensor | list | slice | None) -> wp.array | torch.Tensor:
-        """Resolve environment IDs.
+        wp.launch(
+            set_forces_and_torques_at_position,
+            dim=(env_ids.shape[0], body_ids.shape[0]),
+            inputs=[
+                env_ids,
+                body_ids,
+                forces,
+                torques,
+                positions,
+                self._link_positions,
+                self._link_quaternions,
+                self._composed_force_b,
+                self._composed_torque_b,
+                is_global,
+            ],
+            device=self.device,
+        )
 
-        Args:
-            env_ids: Environment indices as any supported type, or None for all environments.
+    def reset(self, env_ids: wp.array | torch.Tensor | None = None):
+        """Reset the composed force and torque.
 
-        Returns:
-            Environment indices.
+        This function will reset the composed force and torque to zero.
+        It will also make sure the link positions and quaternions are updated in the next call of the
+        `add_forces_and_torques` or `set_forces_and_torques` functions.
 
-        Raises:
-            TypeError: If ``env_ids`` is a :class:`~isaaclab.utils.warp.ProxyArray`.
+        .. note:: This function should be called after every simulation step / reset to ensure no force is carried
+        over to the next step.
         """
-        return resolve_ids(ids=env_ids, all_ids=self._ALL_ENV_INDICES)
+        if env_ids is None:
+            self._composed_force_b.zero_()
+            self._composed_torque_b.zero_()
+            self._active = False
+        else:
+            indices = env_ids
+            if isinstance(env_ids, torch.Tensor):
+                indices = wp.from_torch(env_ids.to(torch.int32), dtype=wp.int32)
+            elif isinstance(env_ids, list):
+                indices = wp.array(env_ids, dtype=wp.int32, device=self.device)
+            elif isinstance(env_ids, slice):
+                if env_ids == slice(None):
+                    indices = self._ALL_ENV_INDICES_WP
+                else:
+                    indices = env_ids
 
-    def _resolve_body_ids(
-        self, body_ids: Sequence[int] | torch.Tensor | wp.array | slice | None
-    ) -> wp.array | torch.Tensor:
-        """Resolve body IDs.
+            self._composed_force_b[indices].zero_()
+            self._composed_torque_b[indices].zero_()
 
-        Args:
-            body_ids: Body indices as any supported type, or None for all bodies.
-
-        Returns:
-            Body indices.
-
-        Raises:
-            TypeError: If ``body_ids`` is a :class:`~isaaclab.utils.warp.ProxyArray`.
-        """
-        return resolve_ids(ids=body_ids, all_ids=self._ALL_BODY_INDICES)
-
-    def _ensure_composed(self):
-        """Compose input buffers into output buffers if dirty."""
-        if self._dirty:
-            self.compose_to_body_frame()
+        self._link_poses_updated = False

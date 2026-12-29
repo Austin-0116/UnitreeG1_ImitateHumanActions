@@ -11,9 +11,6 @@ The following configuration parameters are available:
 * :obj:`SPOT_CFG`: The Spot robot with delay PD and remote PD actuators.
 """
 
-from isaaclab_isaacsim.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
-from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import DelayedPDActuatorCfg, RemotizedPDActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
@@ -138,7 +135,7 @@ SPOT_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/BostonDynamics/spot/spot.usd",
         activate_contact_sensors=True,
-        rigid_props=PhysxRigidBodyCfg(
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -147,12 +144,9 @@ SPOT_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True, solver_position_iteration_count=4, solver_velocity_iteration_count=0
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True, solver_position_iteration_count=4, solver_velocity_iteration_count=0
+        ),
     ),
     init_state=ArticulationCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.5),
@@ -168,7 +162,7 @@ SPOT_CFG = ArticulationCfg(
     actuators={
         "spot_hip": DelayedPDActuatorCfg(
             joint_names_expr=[".*_h[xy]"],
-            actuator_effort_limit=45.0,
+            effort_limit=45.0,
             stiffness=60.0,
             damping=1.5,
             min_delay=0,  # physics time steps (min: 2.0*0=0.0ms)
@@ -177,7 +171,7 @@ SPOT_CFG = ArticulationCfg(
         "spot_knee": RemotizedPDActuatorCfg(
             joint_names_expr=[".*_kn"],
             joint_parameter_lookup=joint_parameter_lookup,
-            actuator_effort_limit=None,  # Torque limits are based on experimental data (`RemotizedPDActuatorCfg.data`).
+            effort_limit=None,  # torque limits are handled based experimental data (`RemotizedPDActuatorCfg.data`)
             stiffness=60.0,
             damping=1.5,
             min_delay=0,  # physics time steps (min: 2.0*0=0.0ms)

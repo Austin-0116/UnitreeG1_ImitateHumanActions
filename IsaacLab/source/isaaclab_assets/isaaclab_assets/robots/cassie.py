@@ -12,9 +12,6 @@ The following configurations are available:
 Reference: https://github.com/UMich-BipedLab/Cassie_Model/blob/master/urdf/cassie.urdf
 """
 
-from isaaclab_isaacsim.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
-from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
@@ -28,7 +25,7 @@ CASSIE_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{ISAACLAB_NUCLEUS_DIR}/Robots/Agility/Cassie/cassie.usd",
         activate_contact_sensors=True,
-        rigid_props=PhysxRigidBodyCfg(
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -37,14 +34,9 @@ CASSIE_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=[
-            PhysxArticulationCfg(
-                enabled_self_collisions=True, solver_position_iteration_count=4, solver_velocity_iteration_count=0
-            ),
-            NewtonArticulationCfg(self_collision_enabled=True),
-        ],
-        joint_drive_props=sim_utils.UsdPhysicsDriveCfg(),
-        ensure_drives_exist=True,
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True, solver_position_iteration_count=4, solver_velocity_iteration_count=0
+        ),
     ),
     init_state=ArticulationCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.9),
@@ -68,7 +60,7 @@ CASSIE_CFG = ArticulationCfg(
     actuators={
         "legs": ImplicitActuatorCfg(
             joint_names_expr=["hip_.*", "thigh_.*", "ankle_.*"],
-            joint_effort_limit=200.0,
+            effort_limit_sim=200.0,
             stiffness={
                 "hip_abduction.*": 100.0,
                 "hip_rotation.*": 100.0,
@@ -86,7 +78,7 @@ CASSIE_CFG = ArticulationCfg(
         ),
         "toes": ImplicitActuatorCfg(
             joint_names_expr=["toe_.*"],
-            joint_effort_limit=20.0,
+            effort_limit_sim=20.0,
             stiffness={
                 "toe_joint.*": 20.0,
             },

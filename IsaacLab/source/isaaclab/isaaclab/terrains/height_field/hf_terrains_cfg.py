@@ -5,19 +5,15 @@
 
 from dataclasses import MISSING
 
-from ...utils import configclass
+from isaaclab.utils import configclass
+
 from ..sub_terrain_cfg import SubTerrainBaseCfg
+from . import hf_terrains
 
 
 @configclass
 class HfTerrainBaseCfg(SubTerrainBaseCfg):
     """The base configuration for height field terrains."""
-
-    convert_to_heightfield: bool = True
-    """Whether the sub-terrain should be converted to a heightfield. Defaults to True.
-
-    Height field terrains are generated from a height field, so the conversion reproduces them exactly.
-    """
 
     border_width: float = 0.0
     """The width of the border/padding around the terrain (in m). Defaults to 0.0.
@@ -26,29 +22,15 @@ class HfTerrainBaseCfg(SubTerrainBaseCfg):
     greater than or equal to the :obj:`horizontal scale`.
     """
 
-    horizontal_scale: float | None = 0.1
-    """The discretization of the terrain along the x and y axes (in m). Defaults to 0.1.
+    horizontal_scale: float = 0.1
+    """The discretization of the terrain along the x and y axes (in m). Defaults to 0.1."""
 
-    Set to None to inherit the value from :class:`~isaaclab.terrains.TerrainGeneratorCfg`
-    when using a terrain generator.
-    A numeric value is required when generating this sub-terrain directly.
-    """
-
-    vertical_scale: float | None = 0.005
-    """The discretization of the terrain along the z axis (in m). Defaults to 0.005.
-
-    Set to None to inherit the value from :class:`~isaaclab.terrains.TerrainGeneratorCfg`
-    when using a terrain generator.
-    A numeric value is required when generating this sub-terrain directly.
-    """
+    vertical_scale: float = 0.005
+    """The discretization of the terrain along the z axis (in m). Defaults to 0.005."""
 
     slope_threshold: float | None = None
-    """The slope threshold above which surfaces are made vertical. Defaults to None.
-
-    When using a terrain generator, None inherits :class:`~isaaclab.terrains.TerrainGeneratorCfg`'s ``slope_threshold``.
-    Set the generator's threshold to None to disable correction for children that inherit it.
-    When generating this sub-terrain directly, None disables correction.
-    """
+    """The slope threshold above which surfaces are made vertical. Defaults to None,
+    in which case no correction is applied."""
 
 
 """
@@ -60,7 +42,7 @@ Different height field terrain configurations.
 class HfRandomUniformTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a random uniform height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:random_uniform_terrain"
+    function = hf_terrains.random_uniform_terrain
 
     noise_range: tuple[float, float] = MISSING
     """The minimum and maximum height noise (i.e. along z) of the terrain (in m)."""
@@ -81,10 +63,10 @@ class HfRandomUniformTerrainCfg(HfTerrainBaseCfg):
 class HfPyramidSlopedTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a pyramid sloped height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:pyramid_sloped_terrain"
+    function = hf_terrains.pyramid_sloped_terrain
 
     slope_range: tuple[float, float] = MISSING
-    """The minimum and maximum slope of the terrain, as the ratio of height change to horizontal distance."""
+    """The slope of the terrain (in radians)."""
 
     platform_width: float = 1.0
     """The width of the square platform at the center of the terrain. Defaults to 1.0."""
@@ -113,7 +95,7 @@ class HfInvertedPyramidSlopedTerrainCfg(HfPyramidSlopedTerrainCfg):
 class HfPyramidStairsTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a pyramid stairs height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:pyramid_stairs_terrain"
+    function = hf_terrains.pyramid_stairs_terrain
 
     step_height_range: tuple[float, float] = MISSING
     """The minimum and maximum height of the steps (in m)."""
@@ -148,7 +130,7 @@ class HfInvertedPyramidStairsTerrainCfg(HfPyramidStairsTerrainCfg):
 class HfDiscreteObstaclesTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a discrete obstacles height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:discrete_obstacles_terrain"
+    function = hf_terrains.discrete_obstacles_terrain
 
     obstacle_height_mode: str = "choice"
     """The mode to use for the obstacle height. Defaults to "choice".
@@ -173,7 +155,7 @@ class HfDiscreteObstaclesTerrainCfg(HfTerrainBaseCfg):
 class HfWaveTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a wave height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:wave_terrain"
+    function = hf_terrains.wave_terrain
 
     amplitude_range: tuple[float, float] = MISSING
     """The minimum and maximum amplitude of the wave (in m)."""
@@ -186,7 +168,7 @@ class HfWaveTerrainCfg(HfTerrainBaseCfg):
 class HfSteppingStonesTerrainCfg(HfTerrainBaseCfg):
     """Configuration for a stepping stones height field terrain."""
 
-    function: str = "{DIR}.hf_terrains:stepping_stones_terrain"
+    function = hf_terrains.stepping_stones_terrain
 
     stone_height_max: float = MISSING
     """The maximum height of the stones (in m)."""

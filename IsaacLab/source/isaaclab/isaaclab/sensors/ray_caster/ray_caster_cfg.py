@@ -5,24 +5,21 @@
 
 """Configuration for the ray-cast sensor."""
 
-from __future__ import annotations
-
 from dataclasses import MISSING
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
-from ...markers import VisualizationMarkersCfg
-from ...markers.config import RAY_CASTER_MARKER_CFG
-from ...utils import configclass, replace
+from isaaclab.markers import VisualizationMarkersCfg
+from isaaclab.markers.config import RAY_CASTER_MARKER_CFG
+from isaaclab.utils import configclass
+
 from ..sensor_base_cfg import SensorBaseCfg
 from .patterns.patterns_cfg import PatternBaseCfg
-
-if TYPE_CHECKING:
-    from .ray_caster import RayCaster
+from .ray_caster import RayCaster
 
 
 @configclass
 class RayCasterCfg(SensorBaseCfg):
-    """Configuration for a ray caster tracking an existing body or frame."""
+    """Configuration for the ray-cast sensor."""
 
     @configclass
     class OffsetCfg:
@@ -30,15 +27,15 @@ class RayCasterCfg(SensorBaseCfg):
 
         pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
         """Translation w.r.t. the parent frame. Defaults to (0.0, 0.0, 0.0)."""
-        rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
-        """Quaternion rotation (x, y, z, w) w.r.t. the parent frame. Defaults to (0.0, 0.0, 0.0, 1.0)."""
+        rot: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+        """Quaternion rotation (w, x, y, z) w.r.t. the parent frame. Defaults to (1.0, 0.0, 0.0, 0.0)."""
 
-    class_type: type[RayCaster] | str = "{DIR}.ray_caster:RayCaster"
+    class_type: type = RayCaster
 
     mesh_prim_paths: list[str] = MISSING
     """The list of mesh primitive paths to ray cast against.
 
-    .. note::
+    Note:
         Currently, only a single static mesh is supported. We are working on supporting multiple
         static meshes and dynamic meshes.
     """
@@ -46,15 +43,30 @@ class RayCasterCfg(SensorBaseCfg):
     offset: OffsetCfg = OffsetCfg()
     """The offset pose of the sensor's frame from the sensor's parent frame. Defaults to identity."""
 
+    attach_yaw_only: bool | None = None
+    """Whether the rays' starting positions and directions only track the yaw orientation.
+    Defaults to None, which doesn't raise a warning of deprecated usage.
+
+    This is useful for ray-casting height maps, where only yaw rotation is needed.
+
+    .. deprecated:: 2.1.1
+
+        This attribute is deprecated and will be removed in the future. Please use
+        :attr:`ray_alignment` instead.
+
+        To get the same behavior as setting this parameter to ``True`` or ``False``, set
+        :attr:`ray_alignment` to ``"yaw"`` or "base" respectively.
+
+    """
+
     ray_alignment: Literal["base", "yaw", "world"] = "base"
     """Specify in what frame the rays are projected onto the ground. Default is "base".
 
     The options are:
 
     * ``base`` if the rays' starting positions and directions track the full root position and orientation.
-    * ``yaw`` if the rays' starting positions track root position and the yaw component of the orientation,
-      while ray directions remain fixed in world frame. This is useful for ray-casting height maps where
-      the scan footprint should follow the body heading without tilting when the body pitches or rolls.
+    * ``yaw`` if the rays' starting positions and directions track root position and only yaw component of
+      the orientation. This is useful for ray-casting height maps.
     * ``world`` if rays' starting positions and directions are always fixed. This is useful in combination
       with a mapping package on the robot and querying ray-casts in a global frame.
     """
@@ -64,22 +76,6 @@ class RayCasterCfg(SensorBaseCfg):
 
     max_distance: float = 1e6
     """Maximum distance (in meters) from the sensor to ray cast to. Defaults to 1e6."""
-
-    global_world_only: bool = False
-    """Cast rays against the global world only. Defaults to False.
-
-    **Newton backend only** (ignored by the PhysX and OvPhysX backends, which ray cast against the
-    meshes in :attr:`mesh_prim_paths`). The global world holds shapes shared by all environments
-    (e.g. terrain). When False, rays additionally hit the shapes of the sensor's own environment —
-    including the sensor's carrier body when it lies in the ray path; use :attr:`offset` to start the
-    rays outside the carrier's geometry in that case.
-    """
-
-    use_cuda_graph: bool = True
-    """Capture Newton BVH queries independently of the physics solver's graph setting.
-
-    CPU queries and the static Warp-mesh implementations run eagerly.
-    """
 
     drift_range: tuple[float, float] = (0.0, 0.0)
     """The range of drift (in meters) to add to the ray starting positions (xyz) in world frame. Defaults to (0.0, 0.0).
@@ -94,9 +90,9 @@ class RayCasterCfg(SensorBaseCfg):
     For floating base robots, this is useful for simulating drift in the robot's pose estimation.
     """
 
-    visualizer_cfg: VisualizationMarkersCfg = replace(RAY_CASTER_MARKER_CFG, prim_path="/Visuals/RayCaster")
+    visualizer_cfg: VisualizationMarkersCfg = RAY_CASTER_MARKER_CFG.replace(prim_path="/Visuals/RayCaster")
     """The configuration object for the visualization markers. Defaults to RAY_CASTER_MARKER_CFG.
 
-    .. note::
+    Note:
         This attribute is only used when debug visualization is enabled.
     """

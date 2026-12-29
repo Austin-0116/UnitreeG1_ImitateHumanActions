@@ -3,19 +3,15 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-from __future__ import annotations
-
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import MISSING
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
+from isaaclab.sim.spawners import materials
+from isaaclab.sim.spawners.spawner_cfg import RigidObjectSpawnerCfg
 from isaaclab.utils import configclass
 
-from .. import materials
-from ..spawner_cfg import RigidObjectSpawnerCfg, SpawnerCfg
-
-if TYPE_CHECKING:
-    from ... import schemas
+from . import shapes
 
 
 @configclass
@@ -25,8 +21,8 @@ class ShapeCfg(RigidObjectSpawnerCfg):
     visual_material_path: str = "material"
     """Path to the visual material to use for the prim. Defaults to "material".
 
-    If the path is relative, then it will be relative to the geometry prim ``{prim_path}/geometry``.
-    This parameter is ignored if `visual_material` is None.
+    If the path is relative, then it will be relative to the prim's path.
+    This parameter is ignored if `visual_material` is not None.
     """
     visual_material: materials.VisualMaterialCfg | None = None
     """Visual material properties.
@@ -38,20 +34,11 @@ class ShapeCfg(RigidObjectSpawnerCfg):
     physics_material_path: str = "material"
     """Path to the physics material to use for the prim. Defaults to "material".
 
-    If the path is relative, then it will be relative to the geometry prim ``{prim_path}/geometry``.
-    This parameter is ignored if `physics_material` is None.
+    If the path is relative, then it will be relative to the prim's path.
+    This parameter is ignored if `physics_material` is not None.
     """
-    physics_material: (
-        materials.RigidBodyMaterialBaseCfg
-        | materials.RigidBodyMaterialFragment
-        | list[materials.RigidBodyMaterialFragment]
-        | None
-    ) = None
+    physics_material: materials.PhysicsMaterialCfg | None = None
     """Physics material properties.
-
-    Since shapes are rigid-only spawners, this slot accepts the rigid material base class or
-    rigid-material fragments (single-namespace :class:`~isaaclab.sim.spawners.materials.RigidBodyMaterialFragment`
-    instances or lists thereof).
 
     Note:
         If None, then no physics material will be added.
@@ -65,7 +52,7 @@ class SphereCfg(ShapeCfg):
     See :meth:`spawn_sphere` for more information.
     """
 
-    func: Callable | str = "{DIR}.shapes:spawn_sphere"
+    func: Callable = shapes.spawn_sphere
 
     radius: float = MISSING
     """Radius of the sphere (in m)."""
@@ -78,7 +65,7 @@ class CuboidCfg(ShapeCfg):
     See :meth:`spawn_cuboid` for more information.
     """
 
-    func: Callable | str = "{DIR}.shapes:spawn_cuboid"
+    func: Callable = shapes.spawn_cuboid
 
     size: tuple[float, float, float] = MISSING
     """Size of the cuboid."""
@@ -91,7 +78,7 @@ class CylinderCfg(ShapeCfg):
     See :meth:`spawn_cylinder` for more information.
     """
 
-    func: Callable | str = "{DIR}.shapes:spawn_cylinder"
+    func: Callable = shapes.spawn_cylinder
 
     radius: float = MISSING
     """Radius of the cylinder (in m)."""
@@ -108,7 +95,7 @@ class CapsuleCfg(ShapeCfg):
     See :meth:`spawn_capsule` for more information.
     """
 
-    func: Callable | str = "{DIR}.shapes:spawn_capsule"
+    func: Callable = shapes.spawn_capsule
 
     radius: float = MISSING
     """Radius of the capsule (in m)."""
@@ -125,7 +112,7 @@ class ConeCfg(ShapeCfg):
     See :meth:`spawn_cone` for more information.
     """
 
-    func: Callable | str = "{DIR}.shapes:spawn_cone"
+    func: Callable = shapes.spawn_cone
 
     radius: float = MISSING
     """Radius of the cone (in m)."""
@@ -133,32 +120,3 @@ class ConeCfg(ShapeCfg):
     """Height of the v (in m)."""
     axis: Literal["X", "Y", "Z"] = "Z"
     """Axis of the cone. Defaults to "Z"."""
-
-
-@configclass
-class CableCfg(SpawnerCfg):
-    """Configuration parameters for an open linear cable."""
-
-    func: Callable | str = "{DIR}.shapes:spawn_cable"
-    visual_material_path: str = "material"
-    """Path to the visual material, relative to the cable geometry prim."""
-
-    visual_material: materials.VisualMaterialCfg | None = None
-    """Visual material properties."""
-
-    positions: Sequence[tuple[float, float, float]] = MISSING
-    """Control points in the cable-local frame [m].
-
-    Requires at least three finite points with consecutive points separated by more than 1e-8 m.
-    """
-
-    physics_material_path: str = "physics_material"
-    """Path to the physics material, relative to the cable geometry prim."""
-
-    physics_material: materials.CableMaterialCfg = MISSING
-    """Cable physics material."""
-
-    collision_props: (
-        schemas.CollisionPropertiesCfg | schemas.CollisionFragment | list[schemas.CollisionFragment] | None
-    ) = None
-    """Collision properties applied to the cable geometry."""

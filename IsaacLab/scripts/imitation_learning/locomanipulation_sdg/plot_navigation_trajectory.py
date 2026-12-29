@@ -3,28 +3,27 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Script to visualize navigation datasets from locomanipulation SDG.
+"""Script to visualize navigation datasets.
 
-Loads an HDF5 dataset containing locomanipulation_sdg_output_data and generates
-plots showing base path, base pose, object pose, start/end fixtures, and obstacles.
+Loads a navigation dataset and generates plots showing paths, poses and obstacles.
+
+Args:
+    dataset: Path to the HDF5 dataset file containing recorded demonstrations.
+    output_dir: Directory path where visualization plots will be saved.
+    figure_size: Size of the generated figures (width, height).
+    demo_filter: If provided, only visualize specific demo(s). Can be a single demo name or comma-separated list.
 """
 
 import argparse
-import logging
 import os
 
 import h5py
 import matplotlib.pyplot as plt
 
-logger = logging.getLogger(__name__)
 
-
-def main() -> None:
-    """Load dataset, filter demos if requested, and save navigation visualization plots.
-
-    Reads HDF5 from --input_file, optionally restricts to --demo_filter, and writes
-    one PNG per demo to --output_dir with path, poses, and obstacle positions.
-    """
+def main():
+    """Main function to process dataset and generate visualizations."""
+    # add argparse arguments
     parser = argparse.ArgumentParser(
         description="Visualize navigation dataset from locomanipulation sdg demonstrations."
     )
@@ -46,22 +45,27 @@ def main() -> None:
         help="If provided, only visualize specific demo(s). Can be a single demo name or comma-separated list.",
     )
 
+    # parse the arguments
     args = parser.parse_args()
 
+    # Validate inputs
     if not os.path.exists(args.input_file):
         raise FileNotFoundError(f"Dataset file not found: {args.input_file}")
 
+    # Create output directory if it doesn't exist
     os.makedirs(args.output_dir, exist_ok=True)
 
+    # Load dataset
     dataset = h5py.File(args.input_file, "r")
 
     demos = list(dataset["data"].keys())
 
+    # Filter demos if specified
     if args.demo_filter:
         filter_demos = [d.strip() for d in args.demo_filter.split(",")]
         demos = [d for d in demos if d in filter_demos]
         if not demos:
-            logger.warning(f"No demos found matching filter '{args.demo_filter}'")
+            print(f"Warning: No demos found matching filter '{args.demo_filter}'")
             return
 
     print(f"Visualizing {len(demos)} demonstrations...")
@@ -83,6 +87,7 @@ def main() -> None:
         plt.plot(object_pose[:, 0], object_pose[:, 1], "b--", label="Object Pose", linewidth=2)
         plt.plot(obstacle_poses[0, :, 0], obstacle_poses[0, :, 1], "ro", label="Obstacles", markersize=8)
 
+        # Add start and end markers
         plt.plot(start_pose[0, 0], start_pose[0, 1], "gs", label="Start", markersize=12)
         plt.plot(end_pose[0, 0], end_pose[0, 1], "rs", label="End", markersize=12)
 

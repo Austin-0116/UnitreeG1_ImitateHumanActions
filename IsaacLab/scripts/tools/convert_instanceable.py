@@ -21,17 +21,20 @@ positional arguments:
 
 optional arguments:
   -h, --help                Show this help message and exit
-  --conversion-type         Select file type to convert, urdf, mesh, or both. (default: both)
+  --conversion-type         Select file type to convert, urdf or mesh. (default: urdf)
   --merge-joints            Consolidate links that are connected by fixed joints. (default: False)
   --fix-base                Fix the base to where it is imported. (default: False)
-  --make-instanceable       Make the asset instanceable for efficient cloning. (default: True)
+  --make-instanceable       Make the asset instanceable for efficient cloning. (default: False)
 
 """
 
+"""Launch Isaac Sim Simulator first."""
+
 import argparse
 
-from isaaclab.app import add_launcher_args, launch_simulation
+from isaaclab.app import AppLauncher
 
+# add argparse arguments
 parser = argparse.ArgumentParser(description="Utility to convert a URDF or mesh into an Instanceable asset.")
 parser.add_argument("input", type=str, help="The path to the input directory.")
 parser.add_argument("output", type=str, help="The path to directory to store converted instanceable files.")
@@ -68,21 +71,24 @@ parser.add_argument(
     help="The mass (in kg) to assign to the converted asset. If not provided, then no mass is added.",
 )
 
-add_launcher_args(parser)
+# append AppLauncher cli args
+AppLauncher.add_app_launcher_args(parser)
+# parse the arguments
 args_cli = parser.parse_args()
-# the URDF importer and mesh asset converter are Kit extensions
-args_cli.require_kit = True
+
+# launch omniverse app
+app_launcher = AppLauncher(args_cli)
+simulation_app = app_launcher.app
+
+"""Rest everything follows."""
 
 import os
 
-from isaaclab.sim.converters import MeshConverterCfg, UrdfConverterCfg
+from isaaclab.sim.converters import MeshConverter, MeshConverterCfg, UrdfConverter, UrdfConverterCfg
 from isaaclab.sim.schemas import schemas_cfg
 
 
 def main():
-    # the mesh converter imports Kit modules, so load it after Kit starts
-    from isaaclab.sim.converters import MeshConverter, UrdfConverter
-
     # Define conversion time given
     conversion_type = args_cli.conversion_type.lower()
     # Warning if conversion type input is not valid
@@ -120,14 +126,14 @@ def main():
             ):
                 # Mass properties
                 if args_cli.mass is not None:
-                    mass_props = schemas_cfg.MassCfg(mass=args_cli.mass)
-                    rigid_props = schemas_cfg.UsdPhysicsRigidBodyCfg()
+                    mass_props = schemas_cfg.MassPropertiesCfg(mass=args_cli.mass)
+                    rigid_props = schemas_cfg.RigidBodyPropertiesCfg()
                 else:
                     mass_props = None
                     rigid_props = None
 
                 # Collision properties
-                collision_props = schemas_cfg.UsdPhysicsCollisionCfg(
+                collision_props = schemas_cfg.CollisionPropertiesCfg(
                     collision_enabled=args_cli.collision_approximation != "none"
                 )
                 # Mesh converter call
@@ -140,11 +146,7 @@ def main():
                     usd_dir=f"{args_cli.output}/{filename[:-4]}",
                     usd_file_name=f"{filename[:-4]}.usd",
                     make_instanceable=args_cli.make_instanceable,
-                    mesh_collision_props=(
-                        schemas_cfg.UsdPhysicsMeshCollisionCfg(mesh_approximation_name=args_cli.collision_approximation)
-                        if args_cli.collision_approximation != "none"
-                        else None
-                    ),
+                    collision_approximation=args_cli.collision_approximation,
                 )
                 # Create mesh converter and import the file
                 mesh_converter = MeshConverter(mesh_converter_cfg)
@@ -152,5 +154,7 @@ def main():
 
 
 if __name__ == "__main__":
-    with launch_simulation(None, args_cli):
-        main()
+    # run the main function
+    main()
+    # close sim app
+    simulation_app.close()

@@ -31,7 +31,7 @@ of sub-jobs that can be near-simultaneously submitted.
 
 This script is meant to be executed on a Ray cluster head node as an aggregate cluster job.
 To submit aggregate cluster jobs such as this script to one or more remote clusters,
-see :file:`submit_job.py`.
+see :file:`../submit_isaac_ray_job.py`.
 
 KubeRay clusters on Google GKE can be created with :file:`../launch.py`
 
@@ -40,22 +40,22 @@ Usage:
 .. code-block:: bash
     # **Ensure that sub-jobs are separated by the ``+`` delimiter.**
     # Generic Templates-----------------------------------
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py -h
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py -h
     # No resource isolation; no parallelization:
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py
     --sub_jobs <JOB0>+<JOB1>+<JOB2>
     # Automatic Resource Isolation; Example A: needed for parallelization
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py \
     --num_workers <NUM_TO_DIVIDE_TOTAL_RESOURCES_BY> \
     --sub_jobs <JOB0>+<JOB1>
     # Manual Resource Isolation; Example B:  needed for parallelization
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py --cpu_per_worker <CPU> \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py --num_cpu_per_worker <CPU> \
     --gpu_per_worker <GPU> --ram_gb_per_worker <RAM> --sub_jobs <JOB0>+<JOB1>
     # Manual Resource Isolation; Example C: Needed for parallelization, for heterogeneous workloads
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py --cpu_per_worker <CPU> \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py --num_cpu_per_worker <CPU> \
     --gpu_per_worker <GPU1> <GPU2> --ram_gb_per_worker <RAM> --sub_jobs <JOB0>+<JOB1>
     # to see all arguments
-    uv run python scripts/reinforcement_learning/ray/wrap_resources.py -h
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/wrap_resources.py -h
 """
 
 import argparse

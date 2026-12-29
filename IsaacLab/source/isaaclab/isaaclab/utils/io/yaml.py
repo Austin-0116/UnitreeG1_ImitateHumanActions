@@ -9,14 +9,14 @@ import os
 
 import yaml
 
-from .. import to_dict
+from isaaclab.utils import class_to_dict
 
 
 def load_yaml(filename: str) -> dict:
-    """Loads an input YAML file.
+    """Loads an input PKL file safely.
 
     Args:
-        filename: The path to the YAML file.
+        filename: The path to pickled file.
 
     Raises:
         FileNotFoundError: When the specified file does not exist.
@@ -43,15 +43,14 @@ def dump_yaml(filename: str, data: dict | object, sort_keys: bool = False):
         sort_keys: Whether to sort the keys in the output file. Defaults to False.
     """
     # check ending
-    if not filename.lower().endswith((".yaml", ".yml")):
+    if not filename.endswith("yaml"):
         filename += ".yaml"
     # create directory
-    directory = os.path.dirname(filename)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
+    if not os.path.exists(os.path.dirname(filename)):
+        os.makedirs(os.path.dirname(filename), exist_ok=True)
     # convert data into dictionary
     if not isinstance(data, dict):
-        data = to_dict(data)
+        data = class_to_dict(data)
     # save data
     with open(filename, "w") as f:
         yaml.dump(data, f, default_flow_style=False, sort_keys=sort_keys)

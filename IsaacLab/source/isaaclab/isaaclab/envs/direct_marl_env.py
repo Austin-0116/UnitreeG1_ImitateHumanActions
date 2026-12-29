@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+import builtins
 import inspect
 import logging
 import math
-import sys
+import weakref
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import MISSING
@@ -17,20 +18,25 @@ from typing import Any, ClassVar
 import gymnasium as gym
 import numpy as np
 import torch
-from torch.utils._pytree import tree_map
 
-from ..managers import EventManager
-from ..sim import SimulationContext
-from ..sim.utils.stage import use_stage
-from ..utils import index_fill_, instantiate, validate
-from ..utils.noise import NoiseModel
-from ..utils.seed import configure_seed
-from ..utils.timer import Timer
-from .common import ActionType, AgentID, EnvStepReturn, ObsType, StateType, _apply_deprecated_viewer_cfg
+import omni.kit.app
+import omni.physx
+
+from isaaclab.managers import EventManager
+from isaaclab.scene import InteractiveScene
+from isaaclab.sim import SimulationContext
+from isaaclab.sim.utils.stage import attach_stage_to_usd_context, use_stage
+from isaaclab.utils.noise import NoiseModel
+from isaaclab.utils.seed import configure_seed
+from isaaclab.utils.timer import Timer
+from isaaclab.utils.version import get_isaac_sim_version
+
+from .common import ActionType, AgentID, EnvStepReturn, ObsType, StateType
 from .direct_marl_env_cfg import DirectMARLEnvCfg
+from .ui import ViewportCameraController
 from .utils.spaces import sample_space, spec_to_gym_space
-from .utils.video_recorder import VideoRecorder
 
+# import logger
 logger = logging.getLogger(__name__)
 
 
@@ -58,7 +64,6 @@ class DirectMARLEnv(gym.Env):
 
     metadata: ClassVar[dict[str, Any]] = {
         "render_modes": [None, "human", "rgb_array"],
-        "autoreset_mode": gym.vector.AutoresetMode.SAME_STEP,
     }
     """Metadata for the environment."""
 
@@ -74,17 +79,14 @@ class DirectMARLEnv(gym.Env):
             RuntimeError: If a simulation context already exists. The environment must always create one
                 since it configures the simulation context and controls the simulation.
         """
-        # The env remains closed until initialization completes.
-        self._is_closed = True
-
         # check that the config is valid
-        validate(cfg)
+        cfg.validate()
         # store inputs to class
         self.cfg = cfg
         # store the render mode
         self.render_mode = render_mode
         # initialize internal variables
-        self._physics_handles_decimation = False
+        self._is_closed = False
 
         # set the seed for the environment
         if self.cfg.seed is not None:
@@ -92,44 +94,23 @@ class DirectMARLEnv(gym.Env):
         else:
             logger.warning("Seed not set for the environment. The environment creation may not be deterministic.")
 
-        # Backwards-compat: if the deprecated viewer field has non-default eye/lookat, apply
-        # them to sim.visualizer_cfgs so the scene camera still matches user intent.
-        _apply_deprecated_viewer_cfg(self.cfg)
-
         # create a simulation context to control the simulator
         if SimulationContext.instance() is None:
             self.sim: SimulationContext = SimulationContext(self.cfg.sim)
         else:
             raise RuntimeError("Simulation context already exists. Cannot create a new one.")
 
-        # From this point on, if __init__ fails we must tear down the SimulationContext
-        # singleton so that callers (tests, training loops) can retry or proceed.
-        try:
-            self._init_sim(render_mode, **kwargs)
-        except Exception:
-            self.sim.clear_instance()
-            raise
-        self._is_closed = False
-
-    def _init_sim(self, render_mode: str | None = None, **kwargs):
-        """Complete environment initialization after the SimulationContext is created.
-
-        Separated from :meth:`__init__` so that the caller can tear down the
-        :class:`SimulationContext` singleton if this method raises.
-        """
         # make sure torch is running on the correct device
         if "cuda" in self.device:
             torch.cuda.set_device(self.device)
 
         # print useful information
-        logger.info(
-            "Base environment:\n"
-            f"\tEnvironment device    : {self.device}\n"
-            f"\tEnvironment seed      : {self.cfg.seed}\n"
-            f"\tPhysics step-size     : {self.physics_dt}\n"
-            f"\tRendering step-size   : {self.physics_dt * self.cfg.sim.render_interval}\n"
-            f"\tEnvironment step-size : {self.step_dt}"
-        )
+        print("[INFO]: Base environment:")
+        print(f"\tEnvironment device    : {self.device}")
+        print(f"\tEnvironment seed      : {self.cfg.seed}")
+        print(f"\tPhysics step-size     : {self.physics_dt}")
+        print(f"\tRendering step-size   : {self.physics_dt * self.cfg.sim.render_interval}")
+        print(f"\tEnvironment step-size : {self.step_dt}")
 
         if self.cfg.sim.render_interval < self.cfg.decimation:
             msg = (
@@ -140,13 +121,22 @@ class DirectMARLEnv(gym.Env):
             logger.warning(msg)
 
         # generate scene
-        with Timer("[INFO]: Time taken for scene creation", "scene_creation", activity="Creating scene"):
+        with Timer("[INFO]: Time taken for scene creation", "scene_creation"):
             # set the stage context for scene creation steps which use the stage
-            with use_stage(self.sim.stage):
-                self.scene = instantiate(self.cfg.scene)
+            with use_stage(self.sim.get_initial_stage()):
+                self.scene = InteractiveScene(self.cfg.scene)
                 self._setup_scene()
-            self.sim.register_interactive_scene(self.scene)
-        logger.info(f"Scene manager: {self.scene}")
+                attach_stage_to_usd_context()
+        print("[INFO]: Scene manager: ", self.scene)
+
+        # set up camera viewport controller
+        # viewport is not available in other rendering modes so the function will throw a warning
+        # FIXME: This needs to be fixed in the future when we unify the UI functionalities even for
+        # non-rendering modes.
+        if self.sim.render_mode >= self.sim.RenderMode.PARTIAL_RENDERING:
+            self.viewport_camera_controller = ViewportCameraController(self, self.cfg.viewer)
+        else:
+            self.viewport_camera_controller = None
 
         # create event manager
         # note: this is needed here (rather than after simulation play) to allow USD-related randomization events
@@ -161,26 +151,18 @@ class DirectMARLEnv(gym.Env):
         # play the simulator to activate physics handles
         # note: this activates the physics simulation view that exposes TensorAPIs
         # note: when started in extension mode, first call sim.reset_async() and then initialize the managers
-        logger.info("Starting the simulation. This may take a few seconds. Please wait...")
-        with Timer("[INFO]: Time taken for simulation start", "simulation_start", activity="Starting physics"):
-            # since the reset can trigger callbacks which use the stage,
-            # we need to set the stage context here
-            with use_stage(self.sim.stage):
-                self.sim.reset()
-            # update scene to pre populate data buffers for assets and sensors.
-            # this is needed for the observation manager to get valid tensors for initialization.
-            # this shouldn't cause an issue since later on, users do a reset over all the environments
-            # so the lazy buffers would be reset.
-            self.scene.update(dt=self.physics_dt)
-        self.video_recorders: list[VideoRecorder] = [VideoRecorder(cfg, self) for cfg in self.cfg.video_recorders]
-
-        # let the physics backend know about the env decimation so it can
-        # fold the full loop into a single step() when possible
-        self.sim.backend_manager.set_decimation(self.cfg.decimation)
-        self._physics_handles_decimation = self.sim.backend_manager.handles_decimation()
-        # export after asset initialization, before startup events
-        if self.cfg.scene.export_usd_path is not None:
-            self.scene.export_to_usd(self.cfg.scene.export_usd_path)
+        if builtins.ISAAC_LAUNCHED_FROM_TERMINAL is False:
+            print("[INFO]: Starting the simulation. This may take a few seconds. Please wait...")
+            with Timer("[INFO]: Time taken for simulation start", "simulation_start"):
+                # since the reset can trigger callbacks which use the stage,
+                # we need to set the stage context here
+                with use_stage(self.sim.get_initial_stage()):
+                    self.sim.reset()
+                # update scene to pre populate data buffers for assets and sensors.
+                # this is needed for the observation manager to get valid tensors for initialization.
+                # this shouldn't cause an issue since later on, users do a reset over all the environments
+                # so the lazy buffers would be reset.
+                self.scene.update(dt=self.physics_dt)
 
         # check if debug visualization is has been implemented by the environment
         source_code = inspect.getsource(self._set_debug_vis_impl)
@@ -190,23 +172,18 @@ class DirectMARLEnv(gym.Env):
         # extend UI elements
         # we need to do this here after all the managers are initialized
         # this is because they dictate the sensors and commands right now
-        if self.sim.has_gui and self.cfg.ui_window_class_type is not None:
+        if self.sim.has_gui() and self.cfg.ui_window_class_type is not None:
             self._window = self.cfg.ui_window_class_type(self, window_name="IsaacLab")
         else:
+            # if no window, then we don't need to store the window
             self._window = None
 
         # allocate dictionary to store metrics
         self.extras = {agent: {} for agent in self.cfg.possible_agents}
 
         # initialize data and constants
+        # -- counter for simulation steps
         self._sim_step_counter = 0
-        # -- controls camera/Kit rendering in step().
-        # When False, the Kit app loop (app.update()) and camera/RTX sensor updates are
-        # skipped, but standalone visualizers (Newton, Rerun, Viser) continue to update.
-        # This is because Kit bundles camera rendering with its app loop and the two
-        # cannot be separated.  Non-Kit visualizers have independent step() methods
-        # that do not trigger camera or GUI updates, so they remain active.
-        self.render_enabled: bool = True
         # -- counter for curriculum
         self.common_step_counter = 0
         # -- init buffers
@@ -215,16 +192,17 @@ class DirectMARLEnv(gym.Env):
 
         # setup the observation, state and action spaces
         self._configure_env_spaces()
+
         # setup noise cfg for adding action and observation noise
         if self.cfg.action_noise_model:
             self._action_noise_model: dict[AgentID, NoiseModel] = {
-                agent: instantiate(noise_model, num_envs=self.num_envs, device=self.device)
+                agent: noise_model.class_type(noise_model, num_envs=self.num_envs, device=self.device)
                 for agent, noise_model in self.cfg.action_noise_model.items()
                 if noise_model is not None
             }
         if self.cfg.observation_noise_model:
             self._observation_noise_model: dict[AgentID, NoiseModel] = {
-                agent: instantiate(noise_model, num_envs=self.num_envs, device=self.device)
+                agent: noise_model.class_type(noise_model, num_envs=self.num_envs, device=self.device)
                 for agent, noise_model in self.cfg.observation_noise_model.items()
                 if noise_model is not None
             }
@@ -232,19 +210,17 @@ class DirectMARLEnv(gym.Env):
         # perform events at the start of the simulation
         if self.cfg.events:
             # we print it here to make the logging consistent
-            logger.info(f"Event Manager: {self.event_manager}")
+            print("[INFO] Event Manager: ", self.event_manager)
 
             if "startup" in self.event_manager.available_modes:
                 self.event_manager.apply(mode="startup")
-        self.has_rtx_sensors = self.sim.get_setting("/isaaclab/render/rtx_sensors")
 
-        logger.info("Completed setting up the environment...")
+        # print the environment information
+        print("[INFO]: Completed setting up the environment...")
 
-    def __del__(self, _sys=sys):
+    def __del__(self):
         """Cleanup for the environment."""
-        # ``_is_closed`` is missing if ``__init__`` raised before assigning it.
-        if not getattr(self, "_is_closed", True) and not _sys.is_finalizing() and _sys.meta_path is not None:
-            self.close()
+        self.close()
 
     """
     Properties.
@@ -336,8 +312,6 @@ class DirectMARLEnv(gym.Env):
     ) -> tuple[dict[AgentID, ObsType], dict[AgentID, dict]]:
         """Resets all the environments and returns observations.
 
-        Configured observation noise is applied to each agent with a noise model before returning.
-
         Args:
             seed: The seed to use for randomization. Defaults to None, in which case the seed is not set.
             options: Additional information to specify how the environment is reset. Defaults to None.
@@ -348,9 +322,6 @@ class DirectMARLEnv(gym.Env):
         Returns:
             A tuple containing the observations and extras (keyed by the agent ID).
         """
-        # terminal observations belong to the step that captured them
-        for agent in self.cfg.possible_agents:
-            self.extras[agent].pop("final_obs", None)
         # set the seed
         if seed is not None:
             self.seed(seed)
@@ -360,7 +331,7 @@ class DirectMARLEnv(gym.Env):
         self._reset_idx(indices)
 
         # update observations and the list of current agents (sorted as in possible_agents)
-        self.obs_dict = self._compute_observations()
+        self.obs_dict = self._get_observations()
         self.agents = [agent for agent in self.possible_agents if agent in self.obs_dict]
 
         # return observations
@@ -372,8 +343,8 @@ class DirectMARLEnv(gym.Env):
         The environment steps forward at a fixed time-step, while the physics simulation is decimated at a
         lower time-step. This is to ensure that the simulation is stable. These two time-steps can be configured
         independently using the :attr:`DirectMARLEnvCfg.decimation` (number of simulation steps per environment step)
-        and the :attr:`~isaaclab.sim.SimulationCfg.dt` of :attr:`~isaaclab.envs.DirectMARLEnvCfg.sim` (physics
-        time-step). Based on these parameters, the environment time-step is computed as the product of the two.
+        and the :attr:`DirectMARLEnvCfg.sim.physics_dt` (physics time-step). Based on these parameters, the environment
+        time-step is computed as the product of the two.
 
         This function performs the following steps:
 
@@ -384,17 +355,6 @@ class DirectMARLEnv(gym.Env):
         5. Apply interval events if they are enabled.
         6. Compute observations.
 
-        Rendering can be controlled per-step via :attr:`render_enabled`.
-
-        When ``render_enabled`` is False:
-
-        - The Kit app loop (``app.update()``) is **skipped**, which also disables
-          camera/RTX sensor rendering and GUI viewport updates.  Kit bundles these
-          operations together, so they cannot be separated.
-        - Standalone visualizers (Newton, Rerun, Viser) **continue to update**
-          normally because their ``step()`` methods are independent of the Kit
-          app loop.
-
         Args:
             actions: The actions to apply on the environment (keyed by the agent ID).
                 Shape of individual tensors is (num_envs, action_dim).
@@ -403,9 +363,6 @@ class DirectMARLEnv(gym.Env):
             A tuple containing the observations, rewards, resets (terminated and truncated) and
             extras (keyed by the agent ID). Shape of individual tensors is (num_envs, ...).
         """
-        # terminal observations belong to the step that captured them
-        for agent in self.cfg.possible_agents:
-            self.extras[agent].pop("final_obs", None)
         actions = {agent: action.to(self.device) for agent, action in actions.items()}
 
         # add action noise
@@ -417,20 +374,25 @@ class DirectMARLEnv(gym.Env):
         self._pre_physics_step(actions)
 
         # check if we need to do rendering within the physics loop
-        # note: uses cached property to avoid settings lookup every step
-        is_rendering = self.sim.is_rendering
+        # note: checked here once to avoid multiple checks within the loop
+        is_rendering = self.sim.has_gui() or self.sim.has_rtx_sensors()
 
-        # physics-owned decimation covers all substeps in one call
-        steps_per_call = self.cfg.decimation if self._physics_handles_decimation else 1
-        for _ in range(self.cfg.decimation // steps_per_call):
-            self._sim_step_counter += steps_per_call
+        # perform physics stepping
+        for _ in range(self.cfg.decimation):
+            self._sim_step_counter += 1
+            # set actions into buffers
             self._apply_action()
+            # set actions into simulator
             self.scene.write_data_to_sim()
+            # simulate
             self.sim.step(render=False)
-            # render_enabled=False skips Kit (camera/GUI); standalone visualizers still update
+            # render between steps only if the GUI or an RTX sensor needs it
+            # note: we assume the render interval to be the shortest accepted rendering interval.
+            #    If a camera needs rendering at a faster frequency, this will lead to unexpected behavior.
             if self._sim_step_counter % self.cfg.sim.render_interval == 0 and is_rendering:
-                self.sim.render(skip_app_pumping=not self.render_enabled)
-            self.scene.update(dt=self.physics_dt * steps_per_call)
+                self.sim.render()
+            # update buffers at sim dt
+            self.scene.update(dt=self.physics_dt)
 
         # post-step:
         # -- update env counters (used for curriculum generation)
@@ -444,43 +406,25 @@ class DirectMARLEnv(gym.Env):
         # -- reset envs that terminated/timed-out and log the episode information
         reset_env_ids = self.reset_buf.nonzero(as_tuple=False).squeeze(-1)
         if len(reset_env_ids) > 0:
-            # capture the per-agent terminal observation before reset and expose it for Same-Step
-            # autoreset. apply the same observation noise as the returned obs so the bootstrapped
-            # terminal value matches the distribution the policy is trained on.
-            if self.cfg.compute_final_obs:
-                # copy, since resetting may update the task buffers that observations borrow
-                terminal_obs = tree_map(torch.clone, self._compute_observations())
-                for agent, obs in terminal_obs.items():
-                    self.extras[agent]["final_obs"] = obs
             self._reset_idx(reset_env_ids)
-
-        # -- handle episode reset requested from visualizer UI controls
-        if self.sim.consume_reset_request():
-            not_yet_reset = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
-            if len(reset_env_ids) > 0:
-                index_fill_(not_yet_reset, reset_env_ids, False)
-            manual_reset_ids = not_yet_reset.nonzero(as_tuple=False).squeeze(-1)
-            if len(manual_reset_ids) > 0:
-                if self.cfg.compute_final_obs and len(reset_env_ids) == 0:
-                    for agent, obs in tree_map(torch.clone, self._compute_observations()).items():
-                        self.extras[agent]["final_obs"] = obs
-                for agent in self.terminated_dict:
-                    index_fill_(self.terminated_dict[agent], manual_reset_ids, True)
-                self._reset_idx(manual_reset_ids)
 
         # post-step: step interval event
         if self.cfg.events:
             if "interval" in self.event_manager.available_modes:
                 self.event_manager.apply(mode="interval", dt=self.step_dt)
 
-        # advance video recorders (after render, before obs)
-        for recorder in self.video_recorders:
-            recorder.step()
-
         # update observations and the list of current agents (sorted as in possible_agents)
-        self.obs_dict = self._compute_observations()
+        self.obs_dict = self._get_observations()
         self.agents = [agent for agent in self.possible_agents if agent in self.obs_dict]
 
+        # add observation noise
+        # note: we apply no noise to the state space (since it is used for centralized training or critic networks)
+        if self.cfg.observation_noise_model:
+            for agent, obs in self.obs_dict.items():
+                if agent in self._observation_noise_model:
+                    self.obs_dict[agent] = self._observation_noise_model[agent](obs)
+
+        # return observations, rewards, resets and extras
         return self.obs_dict, self.reward_dict, self.terminated_dict, self.time_out_dict, self.extras
 
     def state(self) -> StateType | None:
@@ -515,6 +459,14 @@ class DirectMARLEnv(gym.Env):
         Returns:
             The seed used for random generator.
         """
+        # set seed for replicator
+        try:
+            import omni.replicator.core as rep
+
+            rep.set_global_seed(seed)
+        except ModuleNotFoundError:
+            pass
+        # set seed for torch and other libraries
         return configure_seed(seed)
 
     def render(self, recompute: bool = False) -> np.ndarray | None:
@@ -523,39 +475,59 @@ class DirectMARLEnv(gym.Env):
         By convention, if mode is:
 
         - **human**: Render to the current display and return nothing. Usually for human consumption.
-
-        .. note::
-            ``render_mode="rgb_array"`` is no longer supported.  Use
-            :class:`~isaaclab.envs.utils.video_recorder_cfg.VideoRecorderCfg` on
-            ``env_cfg.video_recorders`` instead.
+        - **rgb_array**: Return a numpy.ndarray with shape (x, y, 3), representing RGB values for an
+          x-by-y pixel image, suitable for turning into a video.
 
         Args:
             recompute: Whether to force a render even if the simulator has already rendered the scene.
                 Defaults to False.
 
         Returns:
-            None.
+            The rendered image as a numpy array if mode is "rgb_array". Otherwise, returns None.
 
         Raises:
+            RuntimeError: If mode is set to "rgb_data" and simulation render mode does not support it.
+                In this case, the simulation render mode must be set to ``RenderMode.PARTIAL_RENDERING``
+                or ``RenderMode.FULL_RENDERING``.
             NotImplementedError: If an unsupported rendering mode is specified.
         """
         # run a rendering step of the simulator
-        # if we have rtx sensors, we do not need to render again since step already rendered
-        if not self.has_rtx_sensors and not recompute:
+        # if we have rtx sensors, we do not need to render again sin
+        if not self.sim.has_rtx_sensors() and not recompute:
             self.sim.render()
         # decide the rendering mode
-        if self.render_mode == "rgb_array":
-            import warnings
-
-            warnings.warn(
-                "render_mode='rgb_array' is deprecated and will be removed in a future release. "
-                "Use VideoRecorderCfg on env_cfg.video_recorders to capture frames instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            return None
         if self.render_mode == "human" or self.render_mode is None:
             return None
+        elif self.render_mode == "rgb_array":
+            # check that if any render could have happened
+            if self.sim.render_mode.value < self.sim.RenderMode.PARTIAL_RENDERING.value:
+                raise RuntimeError(
+                    f"Cannot render '{self.render_mode}' when the simulation render mode is"
+                    f" '{self.sim.render_mode.name}'. Please set the simulation render mode to:"
+                    f"'{self.sim.RenderMode.PARTIAL_RENDERING.name}' or '{self.sim.RenderMode.FULL_RENDERING.name}'."
+                    " If running headless, make sure --enable_cameras is set."
+                )
+            # create the annotator if it does not exist
+            if not hasattr(self, "_rgb_annotator"):
+                import omni.replicator.core as rep
+
+                # create render product
+                self._render_product = rep.create.render_product(
+                    self.cfg.viewer.cam_prim_path, self.cfg.viewer.resolution
+                )
+                # create rgb annotator -- used to read data from the render product
+                self._rgb_annotator = rep.AnnotatorRegistry.get_annotator("rgb", device="cpu")
+                self._rgb_annotator.attach([self._render_product])
+            # obtain the rgb data
+            rgb_data = self._rgb_annotator.get_data()
+            # convert to numpy array
+            rgb_data = np.frombuffer(rgb_data, dtype=np.uint8).reshape(*rgb_data.shape)
+            # return the rgb data
+            # note: initially the renderer is warming up and returns empty data
+            if rgb_data.size == 0:
+                return np.zeros((self.cfg.viewer.resolution[1], self.cfg.viewer.resolution[0], 3), dtype=np.uint8)
+            else:
+                return rgb_data[:, :, :3]
         else:
             raise NotImplementedError(
                 f"Render mode '{self.render_mode}' is not supported. Please use: {self.metadata['render_modes']}."
@@ -564,34 +536,24 @@ class DirectMARLEnv(gym.Env):
     def close(self):
         """Cleanup for the environment."""
         if not self._is_closed:
-            # Deliver stop callbacks before detaching scene-owned grippers.
-            self.sim.stop()
-            self.scene.close()
-
-            # Drop cached observation/state tensors so they don't survive close via
-            # gymnasium's wrapper chain.
-            if isinstance(getattr(self, "obs_dict", None), dict):
-                self.obs_dict.clear()
-            self.state_buf = None
-
-            # flush any buffered video frames
-            for recorder in getattr(self, "video_recorders", []):
-                recorder.close()
-
             # close entities related to the environment
             # note: this is order-sensitive to avoid any dangling references
             if self.cfg.events:
                 del self.event_manager
             del self.scene
+            if self.viewport_camera_controller is not None:
+                del self.viewport_camera_controller
 
+            # clear callbacks and instance
+            if get_isaac_sim_version().major >= 5:
+                if self.cfg.sim.create_stage_in_memory:
+                    # detach physx stage
+                    omni.physx.get_physx_simulation_interface().detach_stage()
+                    self.sim.stop()
+                    self.sim.clear()
+
+            self.sim.clear_all_callbacks()
             self.sim.clear_instance()
-
-            # Drop the per-agent observation/action space objects. gymnasium's wrapper
-            # chain keeps the env referenced past close, so without this they leak — and
-            # for image observations each space holds a large gym.spaces.Box bounds array.
-            self.observation_spaces = None
-            self.action_spaces = None
-            self.state_space = None
 
             # destroy the window
             if self._window is not None:
@@ -622,10 +584,15 @@ class DirectMARLEnv(gym.Env):
         if debug_vis:
             # create a subscriber for the post update event if it doesn't exist
             if self._debug_vis_handle is None:
-                self._debug_vis_handle = self.sim.vis_marker_registry.add_debug_vis_callback(self)
+                app_interface = omni.kit.app.get_app_interface()
+                self._debug_vis_handle = app_interface.get_post_update_event_stream().create_subscription_to_pop(
+                    lambda event, obj=weakref.proxy(self): obj._debug_vis_callback(event)
+                )
         else:
             # remove the subscriber if it exists
-            self.sim.vis_marker_registry.clear_debug_vis_callback(self)
+            if self._debug_vis_handle is not None:
+                self._debug_vis_handle.unsubscribe()
+                self._debug_vis_handle = None
         # return success
         return True
 
@@ -665,7 +632,7 @@ class DirectMARLEnv(gym.Env):
         # set up state space
         if not self.cfg.state_space:
             self.state_space = None
-        elif isinstance(self.cfg.state_space, int) and self.cfg.state_space < 0:
+        if isinstance(self.cfg.state_space, int) and self.cfg.state_space < 0:
             self.state_space = gym.spaces.flatten_space(
                 gym.spaces.Tuple([self.observation_spaces[agent] for agent in self.cfg.possible_agents])
             )
@@ -692,6 +659,7 @@ class DirectMARLEnv(gym.Env):
                 env_step_count = self._sim_step_counter // self.cfg.decimation
                 self.event_manager.apply(mode="reset", env_ids=env_ids, global_env_step_count=env_step_count)
 
+        # reset noise models
         if self.cfg.action_noise_model:
             for noise_model in self._action_noise_model.values():
                 noise_model.reset(env_ids)
@@ -699,17 +667,22 @@ class DirectMARLEnv(gym.Env):
             for noise_model in self._observation_noise_model.values():
                 noise_model.reset(env_ids)
 
-        index_fill_(self.episode_length_buf, env_ids, 0)
+        # reset the episode length buffer
+        self.episode_length_buf[env_ids] = 0
 
     """
     Implementation-specific functions.
     """
 
     def _setup_scene(self):
-        """Perform optional task-specific setup after the configured scene is constructed.
+        """Setup the scene for the environment.
 
-        Normal workflows declare assets and sensors on :attr:`DirectMARLEnvCfg.scene`. Override this
-        hook only for setup that cannot be represented by the scene configuration.
+        This function is responsible for creating the scene objects and setting up the scene for the environment.
+        The scene creation can happen through :class:`isaaclab.scene.InteractiveSceneCfg` or through
+        directly creating the scene objects and registering them with the scene manager.
+
+        We leave the implementation of this function to the derived classes. If the environment does not require
+        any explicit scene setup, the function can be left empty.
         """
         pass
 
@@ -734,15 +707,6 @@ class DirectMARLEnv(gym.Env):
         physics time-step.
         """
         raise NotImplementedError(f"Please implement the '_apply_action' method for {self.__class__.__name__}.")
-
-    def _compute_observations(self) -> dict[AgentID, ObsType]:
-        """Compute observations and apply configured per-agent noise."""
-        obs_dict = self._get_observations()
-        if self.cfg.observation_noise_model:
-            for agent, obs in obs_dict.items():
-                if agent in self._observation_noise_model:
-                    obs_dict[agent] = self._observation_noise_model[agent](obs)
-        return obs_dict
 
     @abstractmethod
     def _get_observations(self) -> dict[AgentID, ObsType]:

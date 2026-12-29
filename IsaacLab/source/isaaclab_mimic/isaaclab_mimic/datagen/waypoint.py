@@ -264,11 +264,11 @@ class WaypointTrajectory:
 
     def pop_first(self):
         """
-        Removes first waypoint in first waypoint sequence and returns it wrapped in a single-element
-        :class:`WaypointSequence`. If the first waypoint sequence is now empty, it is also removed.
+        Removes first waypoint in first waypoint sequence and returns it. If the first waypoint
+        sequence is now empty, it is also removed.
 
         Returns:
-            A :class:`WaypointSequence` containing only the removed waypoint.
+            waypoint (Waypoint instance)
         """
         first, rest = self.waypoint_sequences[0].split(1)
         if len(rest) == 0:
@@ -381,8 +381,11 @@ class MultiWaypoint:
             env_action_queue: The asyncio queue to put the action into.
 
         Returns:
-            The success of the multi-waypoint actions.
+            A dictionary containing the state, observation, action, and success of the multi-waypoint actions.
         """
+        # current state
+        state = env.scene.get_state(is_relative=True)
+
         # construct action from target poses and gripper actions
         target_eef_pose_dict = {eef_name: waypoint.pose for eef_name, waypoint in self.waypoints.items()}
         gripper_action_dict = {eef_name: waypoint.gripper_action for eef_name, waypoint in self.waypoints.items()}
@@ -409,11 +412,18 @@ class MultiWaypoint:
 
         # step environment
         if env_action_queue is None:
-            env.step(play_action)
+            obs, _, _, _, _ = env.step(play_action)
         else:
             await env_action_queue.put((env_id, play_action[0]))
             await env_action_queue.join()
+            obs = env.obs_buf
 
         success = bool(success_term.func(env, **success_term.params)[env_id])
 
-        return success
+        result = dict(
+            states=[state],
+            observations=[obs],
+            actions=[play_action],
+            success=success,
+        )
+        return result

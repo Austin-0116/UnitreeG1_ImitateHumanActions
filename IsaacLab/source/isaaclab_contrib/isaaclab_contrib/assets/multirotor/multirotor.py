@@ -13,11 +13,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import torch
-import warp as wp
-from isaaclab_isaacsim.assets.articulation import Articulation
 
 import isaaclab.utils.string as string_utils
-from isaaclab.utils import instantiate
+from isaaclab.assets.articulation import Articulation
 
 from isaaclab_contrib.actuators import Thruster
 from isaaclab_contrib.utils.types import MultiRotorActions
@@ -29,30 +27,6 @@ if TYPE_CHECKING:
 
 # import logger
 logger = logging.getLogger(__name__)
-
-
-class _ThrusterCollection(dict):
-    """Name-keyed mapping of :class:`~isaaclab_contrib.actuators.Thruster` actuators.
-
-    Multirotors are controlled through thrusters rather than joint actuators, so
-    :class:`Multirotor` stores its actuators in this lightweight ``dict`` subclass instead of a
-    joint-based :class:`~isaaclab.actuators.ActuatorCollection`. Behaving as a plain ``dict`` keeps
-    the existing name-based access (``self.actuators["thrusters"]``, iteration, ``.values()``) while
-    exposing the :meth:`reset` entry point that :meth:`isaaclab.assets.Articulation.reset` invokes.
-    """
-
-    def reset(self, env_ids: Sequence[int] | slice | None = None, env_mask: wp.array | None = None) -> None:
-        """Reset every thruster actuator for the given environments.
-
-        .. caution::
-            If both ``env_ids`` and ``env_mask`` are provided, ``env_mask`` takes precedence.
-
-        Args:
-            env_ids: Environment indices to reset. Defaults to None (all environments).
-            env_mask: Boolean environment mask. Shape is (num_instances,). Defaults to None.
-        """
-        for actuator in self.values():
-            actuator.reset(env_ids, env_mask=env_mask)
 
 
 class Multirotor(Articulation):
@@ -81,31 +55,26 @@ class Multirotor(Articulation):
         .. code-block:: python
 
             import isaaclab.sim as sim_utils
-            from isaaclab.utils import instantiate
             from isaaclab_contrib.assets import MultirotorCfg
             from isaaclab_contrib.actuators import ThrusterCfg
 
             # Define thruster actuator configuration
-            # Illustrative coefficients; match them and dt to the asset and update rate.
             thruster_cfg = ThrusterCfg(
-                thruster_names_expr=["rotor_0", "rotor_1", "rotor_2", "rotor_3"],
-                dt=1 / 120,
+                thruster_names_expr=["rotor_[0-3]"],  # Match rotors 0-3
                 thrust_range=(0.0, 10.0),  # Min and max thrust in Newtons
-                thrust_const_range=(1.0e-5, 1.0e-5),
-                torque_to_thrust_ratio=0.01,
-                tau_inc_range=(0.1, 0.1),  # Time constant range for thrust increase [s]
-                tau_dec_range=(0.2, 0.2),  # Time constant range for thrust decrease [s]
+                rise_time_constant=0.1,  # Time constant for thrust increase
+                fall_time_constant=0.2,  # Time constant for thrust decrease
             )
 
             # Create multirotor configuration
             multirotor_cfg = MultirotorCfg(
-                prim_path="{ENV_REGEX_NS}/Robot",
+                prim_path="/World/envs/env_.*/Robot",
                 spawn=sim_utils.UsdFileCfg(usd_path="path/to/quadcopter.usd"),
                 actuators={"thrusters": thruster_cfg},
                 allocation_matrix=[  # 6x4 matrix for quadcopter (6 DOF, 4 thrusters)
-                    [0.0, 0.0, 0.0, 0.0],  # Force X
-                    [0.0, 0.0, 0.0, 0.0],  # Force Y
-                    [1.0, 1.0, 1.0, 1.0],  # Force Z (vertical thrust)
+                    [1.0, 1.0, 1.0, 1.0],  # Total vertical force
+                    [0.0, 0.0, 0.0, 0.0],  # Lateral force (x)
+                    [0.0, 0.0, 0.0, 0.0],  # Lateral force (y)
                     [0.0, 0.1, 0.0, -0.1],  # Roll torque
                     [-0.1, 0.0, 0.1, 0.0],  # Pitch torque
                     [0.01, -0.01, 0.01, -0.01],  # Yaw torque
@@ -113,7 +82,7 @@ class Multirotor(Articulation):
             )
 
             # Create the multirotor instance
-            multirotor = instantiate(multirotor_cfg)
+            multirotor = multirotor_cfg.class_type(multirotor_cfg)
 
     .. note::
         The allocation matrix maps individual thruster forces to a 6D wrench (3 forces + 3 torques)
@@ -253,43 +222,28 @@ class Multirotor(Articulation):
         # set targets
         self._data.thrust_target[env_ids, thruster_ids] = target
 
-    def reset(self, env_ids: Sequence[int] | None = None, env_mask: wp.array | None = None) -> None:
+    def reset(self, env_ids: Sequence[int] | None = None):
         """Reset the multirotor to default state.
 
         This method resets both the base articulation state (pose, velocities) and
         multirotor-specific state (thruster targets) to their default values as specified
         in the configuration.
 
-        .. caution::
-            If both ``env_ids`` and ``env_mask`` are provided, ``env_mask`` takes precedence.
-
         Args:
             env_ids: Environment indices to reset. Defaults to None (all environments).
                 Can be a sequence of integers or None.
-            env_mask: Boolean environment mask. Shape is (num_instances,). Resets without synchronizing the
-                device. Defaults to None.
 
         Note:
             The default thruster state is set via the :attr:`MultirotorCfg.init_state.rps`
             configuration parameter.
         """
         # call parent reset
-        super().reset(env_ids, env_mask)
-
-        if env_mask is not None:
-            if self._data.thrust_target is not None and self._data.default_thruster_rps is not None:
-                torch.where(
-                    wp.to_torch(env_mask)[:, None],
-                    self._data.default_thruster_rps,
-                    self._data.thrust_target,
-                    out=self._data.thrust_target,
-                )
-            return
+        super().reset(env_ids)
 
         # reset multirotor-specific data
         if env_ids is None:
             env_ids = self._ALL_INDICES
-        elif not isinstance(env_ids, (torch.Tensor, slice)):
+        elif not isinstance(env_ids, torch.Tensor):
             env_ids = torch.tensor(env_ids, dtype=torch.long, device=self.device)
 
         # reset thruster targets to default values
@@ -332,7 +286,7 @@ class Multirotor(Articulation):
         super()._initialize_impl()
 
         # Replace data container with MultirotorData
-        self._data = MultirotorData(self.root_view, self.device, backend_manager=self._backend_manager)
+        self._data = MultirotorData(self.root_physx_view, self.device)
 
         # Create thruster buffers with correct size (SINGLE PHASE)
         self._create_thruster_buffers()
@@ -416,12 +370,7 @@ class Multirotor(Articulation):
             + tuple(self.cfg.init_state.ang_vel)
         )
         default_root_state = torch.tensor(default_root_state, dtype=torch.float, device=self.device)
-        # Repeat for all instances
-        default_root_state_repeated = default_root_state.repeat(self.num_instances, 1)
-        # View the packed defaults without allocating or launching a split kernel
-        default_root_state_wp = wp.from_torch(default_root_state_repeated, dtype=wp.float32)
-        self._data.default_root_pose = default_root_state_wp[:, :7].view(wp.transformf)
-        self._data.default_root_vel = default_root_state_wp[:, 7:].view(wp.spatial_vectorf)
+        self._data.default_root_state = default_root_state.repeat(self.num_instances, 1)
 
         # Handle thruster-specific initial state
         if hasattr(self._data, "default_thruster_rps") and hasattr(self.cfg.init_state, "rps"):
@@ -437,7 +386,7 @@ class Multirotor(Articulation):
     def _process_thruster_cfg(self):
         """Process and apply multirotor thruster properties."""
         # create actuators
-        self.actuators = _ThrusterCollection()
+        self.actuators = dict()
         self._has_implicit_actuators = False
 
         # Check for mixed configurations (same as before)
@@ -480,8 +429,8 @@ class Multirotor(Articulation):
             }
 
             # Create thruster actuator
-            actuator: Thruster = instantiate(
-                actuator_cfg,
+            actuator: Thruster = actuator_cfg.class_type(
+                cfg=actuator_cfg,
                 thruster_names=thruster_names,
                 thruster_ids=thruster_array_indices,
                 num_envs=self.num_instances,
@@ -559,13 +508,9 @@ class Multirotor(Articulation):
         # Combine individual thrusts into a wrench vector
         self._combine_thrusts()
 
-        # Convert torch tensors to Warp arrays for PhysX API
-        force_data_wp = wp.from_torch(self._internal_force_target_sim.view(-1, 3), dtype=wp.float32)
-        torque_data_wp = wp.from_torch(self._internal_torque_target_sim.view(-1, 3), dtype=wp.float32)
-
-        self.root_view.apply_forces_and_torques_at_position(
-            force_data=force_data_wp,  # Shape: (num_envs * num_bodies, 3)
-            torque_data=torque_data_wp,  # Shape: (num_envs * num_bodies, 3)
+        self.root_physx_view.apply_forces_and_torques_at_position(
+            force_data=self._internal_force_target_sim.view(-1, 3),  # Shape: (num_envs * num_bodies, 3)
+            torque_data=self._internal_torque_target_sim.view(-1, 3),  # Shape: (num_envs * num_bodies, 3)
             position_data=None,  # Apply at center of mass
             indices=self._ALL_INDICES,
             is_global=False,  # Forces are in local frame

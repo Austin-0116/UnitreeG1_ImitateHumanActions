@@ -3,20 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-from __future__ import annotations
-
 from dataclasses import MISSING
 
-from ..utils import configclass
-
-
-def _is_implicit_actuator_cfg(cfg: ActuatorBaseCfg) -> bool:
-    """Return whether an actuator configuration resolves to an implicit actuator class.
-
-    Reads the :attr:`~isaaclab.actuators.ActuatorBase.is_implicit_model` class flag.
-    Lazily resolving string references participate through attribute forwarding.
-    """
-    return bool(getattr(cfg.class_type, "is_implicit_model", False))
+from isaaclab.utils import configclass
 
 
 @configclass
@@ -36,53 +25,83 @@ class ActuatorBaseCfg:
         This can be a list of joint names or a list of regex expressions (e.g. ".*").
     """
 
-    actuator_effort_limit: dict[str, float] | float | None = None
-    """Actuator-model effort clipping limit [N or N·m, depending on joint type].
+    effort_limit: dict[str, float] | float | None = None
+    """Force/Torque limit of the joints in the group. Defaults to None.
 
-    The actuator's rated force/torque reflected at the joint. Explicit actuator models
-    clip their computed effort with it; implicit actuators use it as the model-facing
-    limit for effort telemetry. If None, an explicit actuator defaults to the authored/USD joint
-    effort limit, or with ``use_newton_actuators`` to the limit of the joint's kept USD actuator when it
-    has the model's clamp, and an implicit actuator tracks the live solver limit. It is not a solver
-    limit; that is :attr:`joint_effort_limit`.
-
-    :class:`~isaaclab.actuators.RemotizedPDActuator` instead uses the
-    angle-dependent limits in its ``joint_parameter_lookup``.
-    """
-
-    actuator_velocity_limit: dict[str, float] | float | None = None
-    """Velocity limit of the joints in the group. Defaults to None.
-
-    This limit is used by the actuator model. If None, the limit is set to the value specified
-    in the USD joint prim. With ``use_newton_actuators``, a DC motor or neural actuator keeps the
-    velocity limit of the joint's USD actuator, and a new one has none; the Isaac Lab path requires a value.
+    This limit is used to clip the computed torque sent to the simulation. If None, the
+    limit is set to the value specified in the USD joint prim.
 
     .. attention::
 
-        This attribute describes the actuator's peak velocity, i.e. the actuator's rated speed
-        reflected at the joint (after any gearbox). It populates the actuator data
-        buffers (e.g. :attr:`~isaaclab.assets.ArticulationData.soft_joint_vel_limits`, read by
-        velocity-limit terminations and rewards). Explicit models with speed-dependent limits,
-        such as :class:`DCMotor`, also use it to clip effort. It is **not** pushed to the physics
-        solver.
+        The :attr:`effort_limit_sim` attribute should be used to set the effort limit for
+        the simulation physics solver.
 
-        Use :attr:`joint_velocity_limit` to request a solver-level hard clamp. A physical
-        actuator limits joint speed through its torque curve rather than a kinematic clamp,
-        so the two limits are resolved independently. When only
-        :attr:`joint_velocity_limit` is set, it also serves as the joint velocity limit.
+        The :attr:`effort_limit` attribute is used for clipping the effort output of the
+        actuator model **only** in the case of explicit actuators, such as the
+        :class:`~isaaclab.actuators.IdealPDActuator`.
+
+    .. note::
+
+        For implicit actuators, the attributes :attr:`effort_limit` and :attr:`effort_limit_sim`
+        are equivalent. However, we suggest using the :attr:`effort_limit_sim` attribute because
+        it is more intuitive.
+
     """
 
-    joint_effort_limit: dict[str, float] | float | None = None
-    """Construction-time joint solver effort override [N or N·m, depending on joint type].
+    velocity_limit: dict[str, float] | float | None = None
+    """Velocity limit of the joints in the group. Defaults to None.
 
-    The live value is owned by :class:`isaaclab.assets.ArticulationData`.
+    This limit is used by the actuator model. If None, the limit is set to the value specified
+    in the USD joint prim.
+
+    .. attention::
+
+        The :attr:`velocity_limit_sim` attribute should be used to set the velocity limit for
+        the simulation physics solver.
+
+        The :attr:`velocity_limit` attribute is used for clipping the effort output of the
+        actuator model **only** in the case of explicit actuators, such as the
+        :class:`~isaaclab.actuators.IdealPDActuator`.
+
+    .. note::
+
+        For implicit actuators, the attribute :attr:`velocity_limit` is not used. This is to stay
+        backwards compatible with previous versions of the Isaac Lab, where this parameter was
+        unused since PhysX did not support setting the velocity limit for the joints using the
+        PhysX Tensor API.
     """
 
-    joint_velocity_limit: dict[str, float] | float | None = None
-    """Construction-time requested joint solver velocity limit [m/s or rad/s, depending on joint type].
+    effort_limit_sim: dict[str, float] | float | None = None
+    """Effort limit of the joints in the group applied to the simulation physics solver. Defaults to None.
 
-    The live value is owned by :class:`isaaclab.assets.ArticulationData`; enforcement is
-    backend-dependent.
+    The effort limit is used to constrain the computed joint efforts in the physics engine. If the
+    computed effort exceeds this limit, the physics engine will clip the effort to this value.
+
+    Since explicit actuators (e.g. DC motor), compute and clip the effort in the actuator model, this
+    limit is by default set to a large value to prevent the physics engine from any additional clipping.
+    However, at times, it may be necessary to set this limit to a smaller value as a safety measure.
+
+    If None, the limit is resolved based on the type of actuator model:
+
+    * For implicit actuators, the limit is set to the value specified in the USD joint prim.
+    * For explicit actuators, the limit is set to 1.0e9.
+
+    """
+
+    velocity_limit_sim: dict[str, float] | float | None = None
+    """Velocity limit of the joints in the group applied to the simulation physics solver. Defaults to None.
+
+    The velocity limit is used to constrain the joint velocities in the physics engine. The joint will only
+    be able to reach this velocity if the joint's effort limit is sufficiently large. If the joint is moving
+    faster than this velocity, the physics engine will actually try to brake the joint to reach this velocity.
+
+    If None, the limit is set to the value specified in the USD joint prim for both implicit and explicit actuators.
+
+    .. tip::
+        If the velocity limit is too tight, the physics engine may have trouble converging to a solution.
+        In such cases, we recommend either keeping this value sufficiently large or tuning the stiffness and
+        damping parameters of the joint to ensure the limits are not violated.
+
     """
 
     stiffness: dict[str, float] | float | None = MISSING
@@ -92,9 +111,7 @@ class ActuatorBaseCfg:
     the stiffness gets set into the physics engine directly. For explicit actuators, the stiffness is used
     by the actuator model to compute the joint efforts.
 
-    If None, the stiffness is set to the value from the USD joint prim. With ``use_newton_actuators``, an
-    explicit actuator instead takes it from the joint's USD actuator, zero for a new one (see
-    :ref:`USD actuator overrides <actuators-usd-override>`).
+    If None, the stiffness is set to the value from the USD joint prim.
     """
 
     damping: dict[str, float] | float | None = MISSING
@@ -104,9 +121,7 @@ class ActuatorBaseCfg:
     the damping gets set into the physics engine directly. For explicit actuators, the damping gain is used
     by the actuator model to compute the joint efforts.
 
-    If None, the damping is set to the value from the USD joint prim. With ``use_newton_actuators``, an
-    explicit actuator instead takes it from the joint's USD actuator, zero for a new one (see
-    :ref:`USD actuator overrides <actuators-usd-override>`).
+    If None, the damping is set to the value from the USD joint prim.
     """
 
     armature: dict[str, float] | float | None = None
@@ -121,32 +136,30 @@ class ActuatorBaseCfg:
     """
 
     friction: dict[str, float] | float | None = None
-    """The static (Coulomb) joint friction effort of the joints in the group
-    [N or N·m, depending on joint type]. Defaults to None.
+    r"""The static friction coefficient of the joints in the group. Defaults to None.
 
-    The solver applies a resisting effort of at most this magnitude against joint motion.
+    The joint static friction is a unitless quantity. It relates the magnitude of the spatial force transmitted
+    from the parent body to the child body to the maximal static friction force that may be applied by the solver
+    to resist the joint motion.
+
+    Mathematically, this means that: :math:`F_{resist} \leq \mu F_{spatial}`, where :math:`F_{resist}`
+    is the resisting force applied by the solver and :math:`F_{spatial}` is the spatial force
+    transmitted from the parent body to the child body. The simulated static friction effect is therefore
+    similar to static and Coulomb static friction.
 
     If None, the joint static friction is set to the value from the USD joint prim.
 
-    Note: Backends enforce this differently. PhysX holds the joint statically while the applied
-    effort stays below this threshold, whereas Newton (MJWarp) enforces friction as a soft
-    constraint that may allow slight creep below the threshold.
+    Note: In Isaac Sim 4.5, this parameter is modeled as a coefficient. In Isaac Sim 5.0 and later,
+    it is modeled as an effort (torque or force).
     """
 
     dynamic_friction: dict[str, float] | float | None = None
-    """The dynamic (kinetic) joint friction effort of the joints in the group
-    [N or N·m, depending on joint type]. Defaults to None.
+    """The dynamic friction coefficient of the joints in the group. Defaults to None.
 
-    The solver applies a resisting effort of at most this magnitude while the joint is moving.
-
-    If None, the joint dynamic friction is set to the value from the USD joint prim.
+    Note: In Isaac Sim 4.5, this parameter is modeled as a coefficient. In Isaac Sim 5.0 and later,
+    it is modeled as an effort (torque or force).
     """
 
     viscous_friction: dict[str, float] | float | None = None
-    """The viscous joint friction coefficient of the joints in the group
-    [N·s/m or N·m·s/rad, depending on joint type]. Defaults to None.
-
-    The solver applies a resisting effort proportional to the joint velocity with this coefficient.
-
-    If None, the joint viscous friction is set to the value from the USD joint prim.
+    """The viscous friction coefficient of the joints in the group. Defaults to None.
     """

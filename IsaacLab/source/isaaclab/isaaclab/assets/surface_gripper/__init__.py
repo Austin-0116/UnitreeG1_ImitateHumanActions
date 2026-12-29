@@ -3,8 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Surface-gripper assets and configuration."""
+"""Sub-module for surface_gripper assets."""
 
-from ...utils.module import lazy_export
-
-lazy_export()
+from .surface_gripper import SurfaceGripper
+from .surface_gripper_cfg import SurfaceGripperCfg

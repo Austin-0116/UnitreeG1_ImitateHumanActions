@@ -15,13 +15,11 @@ transforms in a consistent way across different USD assets.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from pxr import Gf, Sdf, Usd, UsdGeom  # noqa: F401
+from pxr import Gf, Sdf, Usd, UsdGeom
 
+# import logger
 logger = logging.getLogger(__name__)
-
 
 _INVALID_XFORM_OPS = [
     "xformOp:rotateX",
@@ -36,9 +34,6 @@ _INVALID_XFORM_OPS = [
     "xformOp:transform",
 ]
 """List of invalid xform ops that should be removed."""
-
-_STANDARD_XFORM_OP_ORDER = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
-"""Canonical xform op order enforced by :func:`standardize_xform_ops`."""
 
 
 def standardize_xform_ops(
@@ -91,7 +86,7 @@ def standardize_xform_ops(
         translation: Optional translation vector (x, y, z) in local space. If provided,
             overrides the prim's current translation. If None, preserves the current
             local translation. Defaults to None.
-        orientation: Optional orientation quaternion (x, y, z, w) in local space. If provided,
+        orientation: Optional orientation quaternion (w, x, y, z) in local space. If provided,
             overrides the prim's current orientation. If None, preserves the current
             local orientation. Defaults to None.
         scale: Optional scale vector (x, y, z). If provided, overrides the prim's current scale.
@@ -120,7 +115,7 @@ def standardize_xform_ops(
         >>> sim_utils.standardize_xform_ops(
         ...     prim,
         ...     translation=(1.0, 2.0, 3.0),
-        ...     orientation=(0.0, 0.0, 0.0, 1.0),  # identity rotation (x, y, z, w)
+        ...     orientation=(1.0, 0.0, 0.0, 0.0),  # identity rotation (w, x, y, z)
         ...     scale=(2.0, 2.0, 2.0),
         ... )
         >>>
@@ -129,10 +124,11 @@ def standardize_xform_ops(
         >>> for prim in prims_to_standardize:
         ...     sim_utils.standardize_xform_ops(prim)  # Each call uses Sdf.ChangeBlock
     """
-    from pxr import Gf, Sdf, UsdGeom  # noqa: PLC0415
-
+    # Validate prim
     if not prim.IsValid():
         raise ValueError(f"Prim at path '{prim.GetPath()}' is not valid.")
+
+    # Check if prim is an Xformable
     if not prim.IsA(UsdGeom.Xformable):
         logger.error(
             f"Prim at path '{prim.GetPath().pathString}' is of type '{prim.GetTypeName()}', "
@@ -141,10 +137,12 @@ def standardize_xform_ops(
         )
         return False
 
+    # Create xformable interface
     xformable = UsdGeom.Xformable(prim)
+    # Get current property names
     prop_names = prim.GetPropertyNames()
 
-    # current local transform, overridden by any explicitly provided values
+    # Obtain current local transformations
     tf = Gf.Transform(xformable.GetLocalTransformation())
     xform_pos = Gf.Vec3d(tf.GetTranslation())
     xform_quat = Gf.Quatd(tf.GetRotation().GetQuat())
@@ -153,36 +151,29 @@ def standardize_xform_ops(
     if translation is not None:
         xform_pos = Gf.Vec3d(*translation)
     if orientation is not None:
-        # orientation is (x, y, z, w), Gf.Quatd expects (w, x, y, z)
-        xform_quat = Gf.Quatd(orientation[3], orientation[0], orientation[1], orientation[2])
+        xform_quat = Gf.Quatd(*orientation)
 
+    # Handle scale resolution
     if scale is not None:
+        # User provided scale
         xform_scale = Gf.Vec3d(scale)
     elif "xformOp:scale" in prop_names:
-        # bake the unit conversion authored by the Omniverse Metrics Assembler into the scale
+        # Handle unit resolution for scale if present
+        # This occurs when assets are imported with different unit scales
+        # Reference: Omniverse Metrics Assembler
         if "xformOp:scale:unitsResolve" in prop_names:
             units_resolve = prim.GetAttribute("xformOp:scale:unitsResolve").Get()
             for i in range(3):
                 xform_scale[i] = xform_scale[i] * units_resolve[i]
     else:
+        # No scale exists, use default uniform scale
         xform_scale = Gf.Vec3d(1.0, 1.0, 1.0)
 
+    # Verify if xform stack is reset
     has_reset = xformable.GetResetXformStack()
-
-    # Ensure the prim has an "over" spec on the edit target layer. Prims from
-    # referenced USD files may only exist in the reference layer with no spec on
-    # the edit target. Inside an Sdf.ChangeBlock, AddXformOp calls CreateAttribute
-    # which needs an existing prim spec on the edit target — it cannot create one
-    # while stage recomposition is deferred.
-    edit_layer = prim.GetStage().GetEditTarget().GetLayer()
-    if not edit_layer.GetPrimAtPath(prim.GetPath()):
-        for prefix in prim.GetPath().GetPrefixes():
-            if not edit_layer.GetPrimAtPath(prefix):
-                parent_spec = edit_layer.GetPrimAtPath(prefix.GetParentPath()) or edit_layer.pseudoRoot
-                Sdf.PrimSpec(parent_spec, prefix.name, Sdf.SpecifierOver)
-
     # Batch the operations
     with Sdf.ChangeBlock():
+        # Clear the existing transform operation order
         for prop_name in prop_names:
             if prop_name in _INVALID_XFORM_OPS:
                 prim.RemoveProperty(prop_name)
@@ -191,23 +182,37 @@ def standardize_xform_ops(
         if "xformOp:scale:unitsResolve" in prop_names:
             prim.RemoveProperty("xformOp:scale:unitsResolve")
 
-        # reuse existing standard ops so their precision is preserved; create missing ones as double
-        xform_ops = []
-        for op_name, op_type, value in (
-            ("xformOp:translate", UsdGeom.XformOp.TypeTranslate, xform_pos),
-            ("xformOp:orient", UsdGeom.XformOp.TypeOrient, xform_quat),
-            ("xformOp:scale", UsdGeom.XformOp.TypeScale, xform_scale),
-        ):
-            xform_op = UsdGeom.XformOp(prim.GetAttribute(op_name))
-            if not xform_op:
-                xform_op = xformable.AddXformOp(op_type, UsdGeom.XformOp.PrecisionDouble, "")
-            # cast to the op's existing value type so float-precision ops stay float
-            current_value = xform_op.Get()
-            xform_op.Set(type(current_value)(value) if current_value is not None else value)
-            xform_ops.append(xform_op)
+        # Set up or retrieve scale operation
+        xform_op_scale = UsdGeom.XformOp(prim.GetAttribute("xformOp:scale"))
+        if not xform_op_scale:
+            xform_op_scale = xformable.AddXformOp(UsdGeom.XformOp.TypeScale, UsdGeom.XformOp.PrecisionDouble, "")
 
-        # translate -> orient -> scale is the standard USD convention and ensures consistent behavior
-        xformable.SetXformOpOrder(xform_ops, has_reset)
+        # Set up or retrieve translate operation
+        xform_op_translate = UsdGeom.XformOp(prim.GetAttribute("xformOp:translate"))
+        if not xform_op_translate:
+            xform_op_translate = xformable.AddXformOp(
+                UsdGeom.XformOp.TypeTranslate, UsdGeom.XformOp.PrecisionDouble, ""
+            )
+
+        # Set up or retrieve orient (quaternion rotation) operation
+        xform_op_orient = UsdGeom.XformOp(prim.GetAttribute("xformOp:orient"))
+        if not xform_op_orient:
+            xform_op_orient = xformable.AddXformOp(UsdGeom.XformOp.TypeOrient, UsdGeom.XformOp.PrecisionDouble, "")
+
+        # Handle different floating point precisions
+        # Existing Xform operations might have floating or double precision.
+        # We need to cast the data to the correct type to avoid setting the wrong type.
+        xform_ops = [xform_op_translate, xform_op_orient, xform_op_scale]
+        xform_values = [xform_pos, xform_quat, xform_scale]
+        for xform_op, value in zip(xform_ops, xform_values):
+            # Get current value to determine precision type
+            current_value = xform_op.Get()
+            # Cast to existing type to preserve precision (float/double)
+            xform_op.Set(type(current_value)(value) if current_value is not None else value)
+
+        # Set the transform operation order: translate -> orient -> scale
+        # This is the standard USD convention and ensures consistent behavior
+        xformable.SetXformOpOrder([xform_op_translate, xform_op_orient, xform_op_scale], has_reset)
 
     return True
 
@@ -221,20 +226,25 @@ def validate_standard_xform_ops(prim: Usd.Prim) -> bool:
     Args:
         prim: The USD prim to validate.
     """
-    from pxr import UsdGeom  # noqa: PLC0415
-
+    # check if prim is valid
     if not prim.IsValid():
         logger.error(f"Prim at path '{prim.GetPath().pathString}' is not valid.")
         return False
+    # check if prim is an xformable
     if not prim.IsA(UsdGeom.Xformable):
         logger.error(f"Prim at path '{prim.GetPath().pathString}' is not an xformable.")
         return False
-    xform_op_order = [op.GetOpName() for op in UsdGeom.Xformable(prim).GetOrderedXformOps()]
-    if xform_op_order != _STANDARD_XFORM_OP_ORDER:
-        logger.error(
-            f"Xform operation order for prim at path '{prim.GetPath().pathString}' is not the canonical form."
-            f" Received order: {xform_op_order} Expected order: {_STANDARD_XFORM_OP_ORDER}"
-        )
+    # get the xformable interface
+    xformable = UsdGeom.Xformable(prim)
+    # get the xform operation order
+    xform_op_order = xformable.GetOrderedXformOps()
+    xform_op_order = [op.GetOpName() for op in xform_op_order]
+    # check if the xform operation order is the canonical form
+    if xform_op_order != ["xformOp:translate", "xformOp:orient", "xformOp:scale"]:
+        msg = f"Xform operation order for prim at path '{prim.GetPath().pathString}' is not the canonical form."
+        msg += f" Received order: {xform_op_order}"
+        msg += " Expected order: ['xformOp:translate', 'xformOp:orient', 'xformOp:scale']"
+        logger.error(msg)
         return False
     return True
 
@@ -262,7 +272,7 @@ def resolve_prim_pose(
 
     Returns:
         A tuple containing the position (as a 3D vector) and the quaternion orientation
-        in the (x, y, z, w) format.
+        in the (w, x, y, z) format.
 
     Raises:
         ValueError: If the prim or ref prim is not valid.
@@ -286,22 +296,31 @@ def resolve_prim_pose(
         >>> print(f"Position: {pos}")
         >>> print(f"Orientation: {quat}")
     """
-    from pxr import Sdf, Usd, UsdGeom  # noqa: PLC0415
-
+    # check if prim is valid
     if not prim.IsValid():
         raise ValueError(f"Prim at path '{prim.GetPath().pathString}' is not valid.")
-    prim_tf = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-    # orthonormalize so the extracted quaternion is normalized
+    # get prim xform
+    xform = UsdGeom.Xformable(prim)
+    prim_tf = xform.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    # sanitize quaternion
+    # this is needed, otherwise the quaternion might be non-normalized
     prim_tf.Orthonormalize()
 
-    # the root frame is the world frame, so only a non-root reference changes the result
-    if ref_prim is not None and ref_prim.GetPath() != Sdf.Path.absoluteRootPath:
-        ref_tf = UsdGeom.Xformable(ref_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-        ref_tf.Orthonormalize()
-        prim_tf = prim_tf * ref_tf.GetInverse()
+    if ref_prim is not None:
+        # if reference prim is the root, we can skip the computation
+        if ref_prim.GetPath() != Sdf.Path.absoluteRootPath:
+            # get ref prim xform
+            ref_xform = UsdGeom.Xformable(ref_prim)
+            ref_tf = ref_xform.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+            # make sure ref tf is orthonormal
+            ref_tf.Orthonormalize()
+            # compute relative transform to get prim in ref frame
+            prim_tf = prim_tf * ref_tf.GetInverse()
 
-    quat = prim_tf.ExtractRotationQuat()
-    return tuple(prim_tf.ExtractTranslation()), (*quat.imaginary, quat.real)
+    # extract position and orientation
+    prim_pos = [*prim_tf.ExtractTranslation()]
+    prim_quat = [prim_tf.ExtractRotationQuat().real, *prim_tf.ExtractRotationQuat().imaginary]
+    return tuple(prim_pos), tuple(prim_quat)
 
 
 def resolve_prim_scale(prim: Usd.Prim) -> tuple[float, float, float]:
@@ -336,12 +355,14 @@ def resolve_prim_scale(prim: Usd.Prim) -> tuple[float, float, float]:
         >>> scale = sim_utils.resolve_prim_scale(prim)
         >>> print(f"Scale: {scale}")
     """
-    from pxr import Usd, UsdGeom  # noqa: PLC0415
-
+    # check if prim is valid
     if not prim.IsValid():
         raise ValueError(f"Prim at path '{prim.GetPath().pathString}' is not valid.")
-    world_transform = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-    return tuple(v.GetLength() for v in world_transform.ExtractRotationMatrix())
+    # compute local to world transform
+    xform = UsdGeom.Xformable(prim)
+    world_transform = xform.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    # extract scale
+    return tuple([*(v.GetLength() for v in world_transform.ExtractRotationMatrix())])
 
 
 def convert_world_pose_to_local(
@@ -364,7 +385,7 @@ def convert_world_pose_to_local(
 
     Args:
         position: The world-space position as (x, y, z).
-        orientation: The world-space orientation as quaternion (x, y, z, w). If None, only position is converted
+        orientation: The world-space orientation as quaternion (w, x, y, z). If None, only position is converted
             and None is returned for orientation.
         ref_prim: The reference USD prim to compute the local transform relative to. If this is
             the root prim ("/"), the world pose is returned unchanged.
@@ -373,7 +394,7 @@ def convert_world_pose_to_local(
         A tuple of (local_translation, local_orientation) where:
 
         - local_translation is a tuple of (x, y, z) in local space relative to ref_prim
-        - local_orientation is a tuple of (x, y, z, w) in local space relative to ref_prim,
+        - local_orientation is a tuple of (w, x, y, z) in local space relative to ref_prim,
           or None if no orientation was provided
 
     Raises:
@@ -389,33 +410,44 @@ def convert_world_pose_to_local(
         >>>
         >>> # Convert world pose to local (relative to ref_prim)
         >>> world_pos = (10.0, 5.0, 0.0)
-        >>> world_quat = (0.0, 0.0, 0.0, 1.0)  # identity rotation (x, y, z, w)
+        >>> world_quat = (1.0, 0.0, 0.0, 0.0)  # identity rotation
         >>> local_pos, local_quat = sim_utils.convert_world_pose_to_local(world_pos, world_quat, ref_prim)
         >>> print(f"Local position: {local_pos}")
         >>> print(f"Local orientation: {local_quat}")
     """
-    from pxr import Gf, Sdf, Usd, UsdGeom  # noqa: PLC0415
-
+    # Check if prim is valid
     if not ref_prim.IsValid():
         raise ValueError(f"Reference prim at path '{ref_prim.GetPath().pathString}' is not valid.")
+
+    # If reference prim is the root, return world pose as-is
     if ref_prim.GetPath() == Sdf.Path.absoluteRootPath:
         return position, orientation  # type: ignore
 
-    ref_world_tf = UsdGeom.Xformable(ref_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    # Check if reference prim is a valid xformable
+    ref_xformable = UsdGeom.Xformable(ref_prim)
+    # Get reference prim's world transform
+    ref_world_tf = ref_xformable.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
 
+    # Create world transform for the desired position and orientation
     desired_world_tf = Gf.Matrix4d()
     desired_world_tf.SetTranslateOnly(Gf.Vec3d(*position))
-    if orientation is not None:
-        # orientation is (x, y, z, w), Gf.Quatd expects (w, x, y, z)
-        desired_world_tf.SetRotateOnly(Gf.Quatd(orientation[3], orientation[0], orientation[1], orientation[2]))
 
-    # local = world * inv(ref_world)
-    local_transform = Gf.Transform(desired_world_tf * ref_world_tf.GetInverse())
+    if orientation is not None:
+        # Set rotation from quaternion (w, x, y, z)
+        quat = Gf.Quatd(*orientation)
+        desired_world_tf.SetRotateOnly(quat)
+
+    # Convert world transform to local: local = world * inv(ref_world)
+    ref_world_tf_inv = ref_world_tf.GetInverse()
+    local_tf = desired_world_tf * ref_world_tf_inv
+
+    # Extract local translation and orientation
+    local_transform = Gf.Transform(local_tf)
     local_translation = tuple(local_transform.GetTranslation())
 
     local_orientation = None
     if orientation is not None:
-        quat = local_transform.GetRotation().GetQuat()
-        local_orientation = (*quat.GetImaginary(), quat.GetReal())
+        quat_result = local_transform.GetRotation().GetQuat()
+        local_orientation = (quat_result.GetReal(), *quat_result.GetImaginary())
 
     return local_translation, local_orientation

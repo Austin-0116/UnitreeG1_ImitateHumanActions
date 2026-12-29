@@ -9,10 +9,11 @@ from collections.abc import Callable
 from dataclasses import MISSING
 from typing import Literal
 
+from isaaclab.sim.spawners import materials
+from isaaclab.sim.spawners.spawner_cfg import DeformableObjectSpawnerCfg, RigidObjectSpawnerCfg
 from isaaclab.utils import configclass
 
-from .. import materials
-from ..spawner_cfg import DeformableObjectSpawnerCfg, RigidObjectSpawnerCfg
+from . import meshes
 
 
 @configclass
@@ -24,11 +25,8 @@ class MeshCfg(RigidObjectSpawnerCfg, DeformableObjectSpawnerCfg):
     Meshes support both rigid and deformable properties. However, their schemas are applied at
     different levels in the USD hierarchy based on the type of the object. These are described below:
 
-    - Deformable body properties: Applied to the parent prim: ``{prim_path}``.
-    - Collision properties: Applied to the simulation mesh ``{prim_path}/sim_mesh`` for deformable bodies,
-      and to the mesh prim ``{prim_path}/geometry/mesh`` otherwise.
-    - Mesh-collision properties: Applied to the mesh prim ``{prim_path}/geometry/mesh`` of rigid bodies,
-      overriding the default approximation the spawner picks for the shape. Not supported for deformable bodies.
+    - Deformable body properties: Applied to the mesh prim: ``{prim_path}/geometry/mesh``.
+    - Collision properties: Applied to the mesh prim: ``{prim_path}/geometry/mesh``.
     - Rigid body properties: Applied to the parent prim: ``{prim_path}``.
 
     where ``{prim_path}`` is the path to the prim in the USD stage and ``{prim_path}/geometry/mesh``
@@ -36,16 +34,15 @@ class MeshCfg(RigidObjectSpawnerCfg, DeformableObjectSpawnerCfg):
 
     .. note::
         There are mututally exclusive parameters for rigid and deformable properties. If both are set,
-        then an error will be raised. If :attr:`collision_props` is set alongside deformable properties,
-        it must be given as collision fragments, since legacy cfgs cannot target the simulation mesh.
+        then an error will be raised. This also holds if collision and deformable properties are set together.
 
     """
 
     visual_material_path: str = "material"
     """Path to the visual material to use for the prim. Defaults to "material".
 
-    If the path is relative, then it will be relative to the geometry prim ``{prim_path}/geometry``.
-    This parameter is ignored if `visual_material` is None.
+    If the path is relative, then it will be relative to the prim's path.
+    This parameter is ignored if `visual_material` is not None.
     """
 
     visual_material: materials.VisualMaterialCfg | None = None
@@ -58,35 +55,15 @@ class MeshCfg(RigidObjectSpawnerCfg, DeformableObjectSpawnerCfg):
     physics_material_path: str = "material"
     """Path to the physics material to use for the prim. Defaults to "material".
 
-    If the path is relative, then it will be relative to the geometry prim ``{prim_path}/geometry``.
-    This parameter is ignored if `physics_material` is None.
+    If the path is relative, then it will be relative to the prim's path.
+    This parameter is ignored if `physics_material` is not None.
     """
 
-    physics_material: (
-        materials.PhysicsMaterialCfg
-        | materials.RigidBodyMaterialFragment
-        | materials.DeformableMaterialFragment
-        | list[materials.RigidBodyMaterialFragment | materials.DeformableMaterialFragment]
-        | None
-    ) = None
+    physics_material: materials.PhysicsMaterialCfg | None = None
     """Physics material properties.
-
-    Accepts either a legacy material cfg, a single
-    :class:`~isaaclab.sim.spawners.materials.RigidBodyMaterialFragment` or
-    :class:`~isaaclab.sim.spawners.materials.DeformableMaterialFragment`, or a list of such
-    single-namespace fragments (rigid and deformable fragments may be mixed in one list).
 
     Note:
         If None, then no physics material will be added.
-    """
-
-    edge_refinement: float = 4.0
-    """Mesh edge refinement factor for deformable bodies.
-
-    The maximum surface edge length is the bounding-box diagonal divided by this value. Volume deformables use the
-    same normalized target for automatic tetrahedralization. The factor must be at least ``1.0``. For volume
-    deformables, values near ``1.0`` should be avoided because they can make TetWild tetrahedralization significantly
-    slower. Defaults to ``4.0``.
     """
 
 
@@ -97,7 +74,7 @@ class MeshSphereCfg(MeshCfg):
     See :meth:`spawn_mesh_sphere` for more information.
     """
 
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_sphere"
+    func: Callable = meshes.spawn_mesh_sphere
 
     radius: float = MISSING
     """Radius of the sphere (in m)."""
@@ -110,20 +87,20 @@ class MeshCuboidCfg(MeshCfg):
     See :meth:`spawn_mesh_cuboid` for more information.
     """
 
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_cuboid"
+    func: Callable = meshes.spawn_mesh_cuboid
 
     size: tuple[float, float, float] = MISSING
-    """Size of the cuboid [m]."""
+    """Size of the cuboid (in m)."""
 
 
 @configclass
 class MeshCylinderCfg(MeshCfg):
     """Configuration parameters for a cylinder mesh prim with deformable properties.
 
-    See :meth:`spawn_mesh_cylinder` for more information.
+    See :meth:`spawn_cylinder` for more information.
     """
 
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_cylinder"
+    func: Callable = meshes.spawn_mesh_cylinder
 
     radius: float = MISSING
     """Radius of the cylinder (in m)."""
@@ -137,10 +114,10 @@ class MeshCylinderCfg(MeshCfg):
 class MeshCapsuleCfg(MeshCfg):
     """Configuration parameters for a capsule mesh prim.
 
-    See :meth:`spawn_mesh_capsule` for more information.
+    See :meth:`spawn_capsule` for more information.
     """
 
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_capsule"
+    func: Callable = meshes.spawn_mesh_capsule
 
     radius: float = MISSING
     """Radius of the capsule (in m)."""
@@ -154,10 +131,10 @@ class MeshCapsuleCfg(MeshCfg):
 class MeshConeCfg(MeshCfg):
     """Configuration parameters for a cone mesh prim.
 
-    See :meth:`spawn_mesh_cone` for more information.
+    See :meth:`spawn_cone` for more information.
     """
 
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_cone"
+    func: Callable = meshes.spawn_mesh_cone
 
     radius: float = MISSING
     """Radius of the cone (in m)."""
@@ -165,16 +142,3 @@ class MeshConeCfg(MeshCfg):
     """Height of the v (in m)."""
     axis: Literal["X", "Y", "Z"] = "Z"
     """Axis of the cone. Defaults to "Z"."""
-
-
-@configclass
-class MeshRectangleCfg(MeshCfg):
-    """Configuration parameters for a 2D rectangle mesh prim.
-
-    See :meth:`spawn_mesh_rectangle` for more information.
-    """
-
-    func: Callable | str = "{DIR}.meshes:spawn_mesh_rectangle"
-
-    size: tuple[float, float] = MISSING
-    """Edge lengths of the rectangle along the X and Y axes [m]."""

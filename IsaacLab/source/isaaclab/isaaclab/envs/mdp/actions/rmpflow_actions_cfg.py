@@ -3,23 +3,18 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-from __future__ import annotations
 
 from dataclasses import MISSING
-from typing import TYPE_CHECKING
 
-from isaaclab.controllers.rmp_flow_cfg import RmpFlowControllerCfg
-from isaaclab.managers.action_manager import ActionTermCfg
+from isaaclab.controllers.rmp_flow import RmpFlowControllerCfg
+from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg
 from isaaclab.utils import configclass
 
-if TYPE_CHECKING:
-    from .rmpflow_task_space_actions import RMPFlowAction
+from . import rmpflow_task_space_actions
 
 
 @configclass
 class RMPFlowActionCfg(ActionTermCfg):
-    """Configuration for the RMPFlow task-space action term."""
-
     @configclass
     class OffsetCfg:
         """The offset pose from parent frame to child frame.
@@ -32,10 +27,9 @@ class RMPFlowActionCfg(ActionTermCfg):
 
         pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
         """Translation w.r.t. the parent frame. Defaults to (0.0, 0.0, 0.0)."""
-        rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
-        """Quaternion rotation ``(x, y, z, w)`` w.r.t. the parent frame. Defaults to (0.0, 0.0, 0.0, 1.0)."""
+        rot: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
 
-    class_type: type[RMPFlowAction] | str = "{DIR}.rmpflow_task_space_actions:RMPFlowAction"
+    class_type: type[ActionTerm] = rmpflow_task_space_actions.RMPFlowAction
 
     joint_names: list[str] = MISSING
     """List of joint names or regex expressions that the action will be mapped to."""
@@ -46,6 +40,9 @@ class RMPFlowActionCfg(ActionTermCfg):
     scale: float | tuple[float, ...] = 1.0
 
     controller: RmpFlowControllerCfg = MISSING
+
+    articulation_prim_expr: str = MISSING  # The expression to find the articulation prim paths.
+    """The configuration for the RMPFlow controller."""
 
     use_relative_mode: bool = False
     """

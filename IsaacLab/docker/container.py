@@ -9,14 +9,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-# __package__ is empty when this file runs as a script (./docker/container.py), where
-# docker/ is itself on sys.path, and "docker" when the tests import it as docker.container.
-# The relative form keeps docker.utils.* a single module object, so patches applied by the
-# tests affect the same modules this CLI uses.
-if __package__:
-    from .utils import ContainerInterface, x11_utils
-else:
-    from utils import ContainerInterface, x11_utils
+from utils import ContainerInterface, x11_utils
 
 
 def parse_cli_args() -> argparse.Namespace:
@@ -33,10 +26,7 @@ def parse_cli_args() -> argparse.Namespace:
     # We have to create separate parent parsers for common options to our subparsers
     parent_parser = argparse.ArgumentParser(add_help=False)
     parent_parser.add_argument(
-        "profile",
-        nargs="?",
-        default="base",
-        help="Optional container profile specification. Examples: 'base' or 'kitless'.",
+        "profile", nargs="?", default="base", help="Optional container profile specification. Example: 'base' or 'ros'."
     )
     parent_parser.add_argument(
         "--files",
@@ -53,7 +43,7 @@ def parse_cli_args() -> argparse.Namespace:
         default=None,
         help=(
             "Allows additional '.env' files to be passed to the docker compose command. These files will be merged with"
-            " the profile's default environment files in their provided order."
+            " '.env.base' in their provided order."
         ),
     )
     parent_parser.add_argument(
@@ -75,12 +65,11 @@ def parse_cli_args() -> argparse.Namespace:
 
     # Actual command definition begins here
     subparsers = parser.add_subparsers(dest="command", required=True)
-    build = subparsers.add_parser(
+    subparsers.add_parser(
         "build",
         help="Build the docker image without creating the container.",
         parents=[parent_parser],
     )
-    build.add_argument("--pull", action="store_true", help="Check for updated parent images before building.")
     subparsers.add_parser(
         "start",
         help="Build the docker image and create the container in detached mode.",
@@ -103,12 +92,7 @@ def parse_cli_args() -> argparse.Namespace:
     subparsers.add_parser(
         "copy", help="Copy build and logs artifacts from the container to the host machine.", parents=[parent_parser]
     )
-    stop = subparsers.add_parser(
-        "stop", help="Stop and remove the container, preserving caches and artifacts.", parents=[parent_parser]
-    )
-    stop.add_argument(
-        "--remove-volumes", action="store_true", help="Also delete Compose volumes, including caches, logs, and data."
-    )
+    subparsers.add_parser("stop", help="Stop the docker container and remove it.", parents=[parent_parser])
 
     # parse the arguments to determine the command
     args = parser.parse_args()
@@ -122,7 +106,7 @@ def main(args: argparse.Namespace):
     if not shutil.which("docker"):
         raise RuntimeError(
             "Docker is not installed! Please check the 'Docker Guide' for instruction: "
-            "https://isaac-sim.github.io/IsaacLab/source/workflows/docker/index.html"
+            "https://isaac-sim.github.io/IsaacLab/source/deployment/docker.html"
         )
 
     # creating container interface
@@ -148,7 +132,7 @@ def main(args: argparse.Namespace):
             ci.add_yamls += x11_yaml
             ci.environ.update(x11_envar)
         # build the image
-        ci.build(pull=args.pull)
+        ci.build()
     elif args.command == "start":
         # check if x11 forwarding is enabled
         x11_outputs = x11_utils.x11_check(ci.statefile)
@@ -170,7 +154,7 @@ def main(args: argparse.Namespace):
         ci.copy()
     elif args.command == "stop":
         # stop the container
-        ci.stop(remove_volumes=args.remove_volumes)
+        ci.stop()
         # cleanup the x11 forwarding
         x11_utils.x11_cleanup(ci.statefile)
     else:

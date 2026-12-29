@@ -4,10 +4,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 import argparse
 import importlib.util
-import logging
 import os
 import random
-import shlex
 import subprocess
 import sys
 from time import sleep, time
@@ -20,8 +18,6 @@ from ray.tune.progress_reporter import ProgressReporter
 from ray.tune.search.optuna import OptunaSearch
 from ray.tune.search.repeater import Repeater
 from ray.tune.stopper import CombinedStopper
-
-logger = logging.getLogger(__name__)
 
 """
 This script breaks down an aggregate tuning job, as defined by a hyperparameter sweep configuration,
@@ -46,20 +42,20 @@ Usage:
 
 .. code-block:: bash
 
-    uv run python scripts/reinforcement_learning/ray/tuner.py -h
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/tuner.py -h
 
     # Examples
     # Local
-    uv run python scripts/reinforcement_learning/ray/tuner.py --run_mode local \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/tuner.py --run_mode local \
     --cfg_file scripts/reinforcement_learning/ray/hyperparameter_tuning/vision_cartpole_cfg.py \
     --cfg_class CartpoleTheiaJobCfg
     # Local with a custom progress reporter
-    uv run python scripts/reinforcement_learning/ray/tuner.py \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/tuner.py \
     --cfg_file scripts/reinforcement_learning/ray/hyperparameter_tuning/vision_cartpole_cfg.py \
     --cfg_class CartpoleTheiaJobCfg \
     --progress_reporter CustomCartpoleProgressReporter
     # Remote (run grok cluster or create config file mentioned in :file:`submit_job.py`)
-    uv run python scripts/reinforcement_learning/ray/submit_job.py \
+    ./isaaclab.sh -p scripts/reinforcement_learning/ray/submit_job.py \
     --aggregate_jobs tuner.py \
     --cfg_file hyperparameter_tuning/vision_cartpole_cfg.py \
     --cfg_class CartpoleTheiaJobCfg --mlflow_uri <MLFLOW_URI_FROM_GROK_OR_MANUAL>
@@ -68,8 +64,8 @@ Usage:
 
 DOCKER_PREFIX = "/workspace/isaaclab/"
 BASE_DIR = os.path.expanduser("~")
-PYTHON_EXEC = "uv run --no-sync isaaclab -p"
-WORKFLOW = "scripts/reinforcement_learning/train.py"
+PYTHON_EXEC = "./isaaclab.sh -p"
+WORKFLOW = "scripts/reinforcement_learning/rl_games/train.py"
 NUM_WORKERS_PER_NODE = 1  # needed for local parallelism
 PROCESS_RESPONSE_TIMEOUT = 200.0  # seconds to wait before killing the process when it stops responding
 MAX_LINES_TO_SEARCH_EXPERIMENT_LOGS = 1000  # maximum number of lines to read from the training process logs
@@ -154,7 +150,7 @@ class IsaacLabTuneTrainable(tune.Trainable):
                         break
                     if self.time_since_last_proc_response > PROCESS_RESPONSE_TIMEOUT:
                         self.time_since_last_proc_response = 0.0
-                        logger.warning("Training workflow process is not responding, terminating...")
+                        print("[WARNING]: Training workflow process is not responding, terminating...")
                         self.proc.terminate()
                         try:
                             self.proc.wait(timeout=20)
@@ -176,7 +172,7 @@ class IsaacLabTuneTrainable(tune.Trainable):
         and that each trainable is meant for one node, where it uses all available resources."""
         resources = util.get_gpu_node_resources(one_node_only=True)
         if NUM_WORKERS_PER_NODE != 1:
-            logger.warning("Splitting node into more than one worker")
+            print("[WARNING]: Splitting node into more than one worker")
         return tune.PlacementGroupFactory(
             [{"CPU": resources["CPU"] / NUM_WORKERS_PER_NODE, "GPU": resources["GPU"] / NUM_WORKERS_PER_NODE}],
             strategy="STRICT_PACK",
@@ -254,9 +250,9 @@ def invoke_tuning_run(
     # Allow for early exit
     os.environ["TUNE_DISABLE_STRICT_METRIC_CHECKING"] = "1"
 
-    logger.warning("Not saving checkpoints, just running experiment...")
+    print("[WARNING]: Not saving checkpoints, just running experiment...")
     print("[INFO]: Model parameters and metrics will be preserved.")
-    logger.warning("For homogeneous cluster resources only...")
+    print("[WARNING]: For homogeneous cluster resources only...")
 
     # Initialize Ray
     util.ray_init(
@@ -362,13 +358,13 @@ class JobCfg:
         """
         Runner args include command line arguments passed to the task.
         For example:
-        cfg["runner_args"]["video_singleton"] = "--video"
+        cfg["runner_args"]["headless_singleton"] = "--headless"
+        cfg["runner_args"]["enable_cameras_singleton"] = "--enable_cameras"
         """
         assert "runner_args" in cfg, "No runner arguments specified."
-        cfg["runner_args"].setdefault("--rl_library", "rsl_rl")
         """
         Task is the desired task to train on. For example:
-        cfg["runner_args"]["--task"] = tune.choice(["Isaac-Cartpole-Camera"])
+        cfg["runner_args"]["--task"] = tune.choice(["Isaac-Cartpole-RGB-TheiaTiny-v0"])
         """
         assert "--task" in cfg["runner_args"], "No task specified."
         """
@@ -400,12 +396,15 @@ if __name__ == "__main__":
         "--run_mode",
         choices=["local", "remote"],
         default="remote",
-        help=("Run in the local uv environment or the prepared remote container environment"),
+        help=(
+            "Set to local to use ./isaaclab.sh -p python, set to "
+            "remote to use /workspace/isaaclab/isaaclab.sh -p python"
+        ),
     )
     parser.add_argument(
         "--workflow",
         default=None,  # populated with RL Games
-        help="The absolute path of the workflow to use for the experiment. Defaults to the unified train.py.",
+        help="The absolute path of the workflow to use for the experiment. By default, RL Games is used.",
     )
     parser.add_argument(
         "--mlflow_uri",
@@ -494,7 +493,7 @@ if __name__ == "__main__":
     print(f"[INFO]: Using {NUM_WORKERS_PER_NODE} workers per node.")
     if args.run_mode == "remote":
         BASE_DIR = DOCKER_PREFIX  # ensure logs are dumped to persistent location
-        PYTHON_EXEC = f"uv run --project {shlex.quote(DOCKER_PREFIX)} --no-sync isaaclab -p"
+        PYTHON_EXEC = DOCKER_PREFIX + PYTHON_EXEC[2:]
         if args.workflow is None:
             WORKFLOW = DOCKER_PREFIX + WORKFLOW
         else:
@@ -509,7 +508,7 @@ if __name__ == "__main__":
         else:
             raise ValueError("Please provide a result MLFLow URI server.")
     else:  # local
-        PYTHON_EXEC = f"uv run --project {shlex.quote(os.getcwd())} --no-sync isaaclab -p"
+        PYTHON_EXEC = os.getcwd() + "/" + PYTHON_EXEC[2:]
         if args.workflow is None:
             WORKFLOW = os.getcwd() + "/" + WORKFLOW
         else:

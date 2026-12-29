@@ -10,32 +10,29 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-import math
 import re
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, ParamSpec, overload
+from typing import TYPE_CHECKING, Any
 
 import torch
 
-from ...utils import to_dict
-from ...utils.assets import retrieve_file_path
-from ...utils.string import to_camel_case
-from .queries import (
-    find_matching_prim_paths,
-    has_deformable_body_api,
-    has_deformable_curve_api,
-    path_expr_to_glob,
-    split_path_expr,
-)
+import omni.kit.commands
+import omni.usd
+from isaacsim.core.cloner import Cloner
+from pxr import PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdUtils
+
+from isaaclab.utils.string import to_camel_case
+from isaaclab.utils.version import get_isaac_sim_version
+
+from .queries import find_matching_prim_paths
 from .semantics import add_labels
-from .stage import get_current_stage, resolve_paths
+from .stage import get_current_stage, get_current_stage_id
 from .transforms import convert_world_pose_to_local, standardize_xform_ops
 
 if TYPE_CHECKING:
-    from pxr import Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdUtils  # noqa: F401
+    from isaaclab.sim.spawners.spawner_cfg import SpawnerCfg
 
-    from ..spawners.spawner_cfg import SpawnerCfg
-
+# import logger
 logger = logging.getLogger(__name__)
 
 
@@ -91,7 +88,7 @@ def create_prim(
             any coordinate transformation. Cannot be used with ``position``. Defaults to None,
             in which case no translation is applied.
         orientation:
-            Prim rotation as a quaternion (x, y, z, w). When used with ``position``, the
+            Prim rotation as a quaternion (w, x, y, z). When used with ``position``, the
             orientation is also converted from world space to local space. When used with ``translation``,
             it is applied directly as local orientation. Defaults to None.
         scale:
@@ -136,27 +133,33 @@ def create_prim(
         ... )
         Usd.Prim(</World/Parent/Sphere>)
     """
-    from pxr import UsdGeom  # noqa: PLC0415
-
+    # Ensure that user doesn't provide both position and translation
     if position is not None and translation is not None:
         raise ValueError("Cannot provide both position and translation. Please provide only one.")
 
+    # obtain stage handle
     stage = get_current_stage() if stage is None else stage
+
+    # check if prim already exists
     if stage.GetPrimAtPath(prim_path).IsValid():
         raise ValueError(f"A prim already exists at path: '{prim_path}'.")
 
-    if usd_path is None:
-        prim = stage.DefinePrim(prim_path, prim_type)
-    else:
-        prim = add_usd_reference(prim_path=prim_path, usd_path=usd_path, prim_type=prim_type, stage=stage)
+    # create prim in stage
+    prim = stage.DefinePrim(prim_path, prim_type)
     if not prim.IsValid():
         raise ValueError(f"Failed to create prim at path: '{prim_path}' of type: '{prim_type}'.")
+    # apply attributes into prim
     if attributes is not None:
         for k, v in attributes.items():
             prim.GetAttribute(k).Set(v)
+    # add reference to USD file
+    if usd_path is not None:
+        add_usd_reference(prim_path=prim_path, usd_path=usd_path, stage=stage)
+    # add semantic label to prim
     if semantic_label is not None:
         add_labels(prim, labels=[semantic_label], instance_name=semantic_type)
 
+    # check if prim type is Xformable
     if not prim.IsA(UsdGeom.Xformable):
         logger.debug(
             f"Prim at path '{prim.GetPath().pathString}' is of type '{prim.GetTypeName()}', "
@@ -165,14 +168,21 @@ def create_prim(
         )
         return prim
 
+    # convert input arguments to tuples
     position = _to_tuple(position) if position is not None else None
     translation = _to_tuple(translation) if translation is not None else None
     orientation = _to_tuple(orientation) if orientation is not None else None
     scale = _to_tuple(scale) if scale is not None else None
-    # a world-frame pose is expressed relative to the parent before authoring
+
+    # convert position and orientation to translation and orientation
+    # world --> local
     if position is not None:
+        # this means that user provided pose in the world frame
         translation, orientation = convert_world_pose_to_local(position, orientation, ref_prim=prim.GetParent())
+
+    # standardize the xform ops
     standardize_xform_ops(prim, translation, orientation, scale)
+
     return prim
 
 
@@ -192,11 +202,10 @@ def delete_prim(prim_path: str | Sequence[str], stage: Usd.Stage | None = None) 
         >>>
         >>> sim_utils.delete_prim("/World/Cube")
     """
-    from pxr import UsdUtils  # noqa: PLC0415
-
     # convert prim_path to list if it is a string
     if isinstance(prim_path, str):
         prim_path = [prim_path]
+    # get stage handle
     stage = get_current_stage() if stage is None else stage
     # FIXME: We should not need to cache the stage here. It should
     # happen at the creation of the stage.
@@ -206,12 +215,52 @@ def delete_prim(prim_path: str | Sequence[str], stage: Usd.Stage | None = None) 
     stage_id = stage_cache.GetId(stage).ToLongInt()
     if stage_id < 0:
         stage_id = stage_cache.Insert(stage).ToLongInt()
+    # delete prims
+    success, _ = omni.kit.commands.execute(
+        "DeletePrimsCommand",
+        paths=prim_path,
+        stage=stage,
+    )
+    return success
 
-    # delete prims via the Sdf API directly
-    success = True
-    for path in prim_path:
-        if not stage.RemovePrim(path):
-            success = False
+
+def move_prim(path_from: str, path_to: str, keep_world_transform: bool = True, stage: Usd.Stage | None = None) -> bool:
+    """Moves a prim from one path to another within a USD stage.
+
+    This function moves the prim from the source path to the destination path. If the :attr:`keep_world_transform`
+    is set to True, the world transform of the prim is kept. This implies that the prim's local transform is reset
+    such that the prim's world transform is the same as the source path's world transform. If it is set to False,
+    the prim's local transform is preserved.
+
+    .. warning::
+        Reparenting or moving prims in USD is an expensive operation that may trigger
+        significant recomposition costs, especially in large or deeply layered stages.
+
+    Args:
+        path_from: Path of the USD Prim you wish to move
+        path_to: Final destination of the prim
+        keep_world_transform: Whether to keep the world transform of the prim. Defaults to True.
+        stage: The stage to move the prim in. Defaults to None, in which case the current stage is used.
+
+    Returns:
+        True if the prim was moved successfully, False otherwise.
+
+    Example:
+        >>> import isaaclab.sim as sim_utils
+        >>>
+        >>> # given the stage: /World/Cube. Move the prim Cube outside the prim World
+        >>> sim_utils.move_prim("/World/Cube", "/Cube")
+    """
+    # get stage handle
+    stage = get_current_stage() if stage is None else stage
+    # move prim
+    success, _ = omni.kit.commands.execute(
+        "MovePrimCommand",
+        path_from=path_from,
+        path_to=path_to,
+        keep_world_transform=keep_world_transform,
+        stage_or_context=stage,
+    )
     return success
 
 
@@ -236,8 +285,6 @@ def make_uninstanceable(prim_path: str | Sdf.Path, stage: Usd.Stage | None = Non
     Raises:
         ValueError: If the prim path is not global (i.e: does not start with '/').
     """
-    from pxr import Usd  # noqa: PLC0415
-
     # get stage handle
     if stage is None:
         stage = get_current_stage()
@@ -265,89 +312,6 @@ def make_uninstanceable(prim_path: str | Sdf.Path, stage: Usd.Stage | None = Non
         all_prims += child_prim.GetFilteredChildren(Usd.TraverseInstanceProxies())
 
 
-def move_rigid_body_to_root(prim_path: str | Sdf.Path, stage: Usd.Stage | None = None) -> None:
-    """Move the single rigid body below a prim onto the prim itself.
-
-    Asset files often nest their rigid body under a file-specific path, such as ``/Root/Geometry/<name>``.
-    Heterogeneous cloning resolves the body path from one asset and applies it to every environment, so
-    files whose body paths differ cannot share one physics view. Moving the body onto the spawned prim
-    gives every file the same body path. The rigid-body schemas and their authored values move with it,
-    and so does a mass schema authored on the body itself. Colliders and their mass properties stay
-    where they are.
-
-    When the body is offset from the prim, the prim's frame becomes the body frame: the geometry keeps its
-    place, the body pose is read at the prim, and a center of mass or principal axes authored on the moved
-    mass schema are re-expressed in the prim's frame.
-
-    The function does nothing if the prim already is the rigid body.
-
-    Args:
-        prim_path: The path of the spawned prim.
-        stage: The stage where the prim exists. Defaults to None, in which case the current stage is used.
-
-    Raises:
-        ValueError: If the prim path is not global (i.e: does not start with '/').
-        ValueError: If the prim does not hold exactly one rigid body, if the body is inside an instance, or if a
-            collider below the prim is outside the body.
-    """
-    from pxr import Gf, Usd, UsdGeom, UsdPhysics  # noqa: PLC0415
-
-    if stage is None:
-        stage = get_current_stage()
-    prim_path = str(prim_path)
-    if not prim_path.startswith("/"):
-        raise ValueError(f"Prim path '{prim_path}' is not global. It must start with '/'.")
-    prim = stage.GetPrimAtPath(prim_path)
-    if not prim.IsValid():
-        raise ValueError(f"Prim at path '{prim_path}' is not valid.")
-
-    prims = list(Usd.PrimRange(prim, Usd.TraverseInstanceProxies()))
-    bodies = [p for p in prims if p.HasAPI(UsdPhysics.RigidBodyAPI)]
-    if bodies == [prim]:
-        return
-    if len(bodies) != 1:
-        raise ValueError(f"Expected one rigid body at or below '{prim_path}', found {len(bodies)}.")
-    body = bodies[0]
-    if body.IsInstanceProxy():
-        raise ValueError(f"Rigid body '{body.GetPath()}' is inside an instance. Make the prim uninstanceable first.")
-    # a collider outside the body has no body above it and is static; below the moved body it would join the body
-    static = [
-        str(p.GetPath())
-        for p in prims
-        if p.HasAPI(UsdPhysics.CollisionAPI) and not p.GetPath().HasPrefix(body.GetPath())
-    ]
-    if static:
-        raise ValueError(f"Colliders {static} are outside the rigid body '{body.GetPath()}' and would join it.")
-    # the prim's frame becomes the body frame; values authored in the old body frame are re-expressed in it
-    offset, _ = UsdGeom.XformCache().ComputeRelativeTransform(body, prim)
-    rotation = Gf.Quatf(Gf.Transform(offset).GetRotation().GetQuat())
-    to_prim_frame = {
-        "physics:centerOfMass": lambda com: Gf.Vec3f(offset.Transform(Gf.Vec3d(com))) if math.isfinite(com[0]) else com,
-        "physics:principalAxes": lambda axes: rotation * axes,
-    }
-
-    applied = body.GetAppliedSchemas()
-    moved = [schema for schema in ("PhysicsRigidBodyAPI", "PhysxRigidBodyAPI", "PhysicsMassAPI") if schema in applied]
-    # a mass schema on a collider describes that collider, so it stays with the collider
-    if body.HasAPI(UsdPhysics.CollisionAPI) and "PhysicsMassAPI" in moved:
-        moved.remove("PhysicsMassAPI")
-    # the PhysX schema is registered only with Kit, so its properties are matched by their namespace
-    definitions = [Usd.SchemaRegistry().FindAppliedAPIPrimDefinition(schema) for schema in moved]
-    names = {name for definition in definitions if definition for name in definition.GetPropertyNames()}
-    for prop in body.GetAuthoredProperties():
-        name = prop.GetName()
-        if name not in names and not name.startswith("physxRigidBody:"):
-            continue
-        if isinstance(prop, Usd.Relationship):
-            prim.CreateRelationship(name).SetTargets(prop.GetTargets())
-        else:
-            value = prop.Get()
-            prim.CreateAttribute(name, prop.GetTypeName()).Set(to_prim_frame.get(name, lambda v: v)(value))
-    for schema in moved:
-        prim.AddAppliedSchema(schema)
-        body.RemoveAppliedSchema(schema)
-
-
 def set_prim_visibility(prim: Usd.Prim, visible: bool) -> None:
     """Sets the visibility of the prim in the opened stage.
 
@@ -366,8 +330,6 @@ def set_prim_visibility(prim: Usd.Prim, visible: bool) -> None:
         >>> prim = sim_utils.get_prim_at_path("/World/Cube")
         >>> sim_utils.set_prim_visibility(prim, False)
     """
-    from pxr import UsdGeom  # noqa: PLC0415
-
     imageable = UsdGeom.Imageable(prim)
     if visible:
         imageable.MakeVisible()
@@ -391,8 +353,10 @@ def safe_set_attribute_on_usd_schema(schema_api: Usd.APISchemaBase, name: str, v
     Raises:
         TypeError: When the input attribute name does not exist on the provided schema API.
     """
+    # if value is None, do nothing
     if value is None:
         return
+    # convert attribute name to camel case
     if camel_case:
         attr_name = to_camel_case(name, to="CC")
     else:
@@ -423,20 +387,19 @@ def safe_set_attribute_on_usd_prim(prim: Usd.Prim, attr_name: str, value: Any, c
         value: The value to set the attribute to.
         camel_case: Whether to convert the attribute name to camel case.
     """
-    from pxr import Sdf  # noqa: PLC0415
-
+    # if value is None, do nothing
     if value is None:
         return
+    # convert attribute name to camel case
     if camel_case:
         attr_name = to_camel_case(attr_name, to="cC")
+    # resolve sdf type based on value
     if isinstance(value, bool):
         sdf_type = Sdf.ValueTypeNames.Bool
     elif isinstance(value, int):
         sdf_type = Sdf.ValueTypeNames.Int
     elif isinstance(value, float):
         sdf_type = Sdf.ValueTypeNames.Float
-    elif isinstance(value, str):
-        sdf_type = Sdf.ValueTypeNames.String
     elif isinstance(value, (tuple, list)) and len(value) == 3 and any(isinstance(v, float) for v in value):
         sdf_type = Sdf.ValueTypeNames.Float3
     elif isinstance(value, (tuple, list)) and len(value) == 2 and any(isinstance(v, float) for v in value):
@@ -446,6 +409,7 @@ def safe_set_attribute_on_usd_prim(prim: Usd.Prim, attr_name: str, value: Any, c
             f"Cannot set attribute '{attr_name}' with value '{value}'. Please modify the code to support this type."
         )
 
+    # change property using the change_prim_property function
     change_prim_property(
         prop_path=f"{prim.GetPath()}.{attr_name}",
         value=value,
@@ -507,29 +471,38 @@ def change_prim_property(
         ... )
         True
     """
-    from pxr import Sdf, Usd  # noqa: PLC0415
-
+    # get stage handle
     stage = get_current_stage() if stage is None else stage
-    prop_path = Sdf.Path(prop_path)
 
+    # convert to Sdf.Path if needed
+    prop_path = Sdf.Path(prop_path) if isinstance(prop_path, str) else prop_path
+
+    # get the prim path
     prim_path = prop_path.GetAbsoluteRootOrPrimPath()
     prim = stage.GetPrimAtPath(prim_path)
-    if not prim.IsValid():
+    if not prim or not prim.IsValid():
         raise ValueError(f"Prim does not exist at path: '{prim_path}'")
 
+    # get or create the property
     prop = stage.GetPropertyAtPath(prop_path)
+
     if not prop:
-        if type_to_create_if_not_exist is None:
+        if type_to_create_if_not_exist is not None:
+            # create new attribute on the prim
+            prop = prim.CreateAttribute(prop_path.name, type_to_create_if_not_exist, is_custom)
+        else:
             logger.error(f"Property {prop_path} does not exist and 'type_to_create_if_not_exist' was not provided.")
             return False
-        prop = prim.CreateAttribute(prop_path.name, type_to_create_if_not_exist, is_custom)
-        if not prop:
-            logger.error(f"Failed to get or create property at path: '{prop_path}'")
-            return False
 
+    if not prop:
+        logger.error(f"Failed to get or create property at path: '{prop_path}'")
+        return False
+
+    # set the value
     if value is None:
         return bool(prop.Clear())
-    return bool(prop.Set(value, Usd.TimeCode.Default()))
+    else:
+        return bool(prop.Set(value, Usd.TimeCode.Default()))
 
 
 """
@@ -560,8 +533,6 @@ def export_prim_to_file(
     Raises:
         ValueError: If the prim paths are not global (i.e: do not start with '/').
     """
-    from pxr import Sdf, Usd, UsdGeom  # noqa: PLC0415
-
     # get stage handle
     if stage is None:
         stage = get_current_stage()
@@ -602,8 +573,8 @@ def export_prim_to_file(
     Sdf.CopySpec(source_layer, source_prim_path, target_layer, target_prim_path)
     # set the default prim
     target_layer.defaultPrim = Sdf.Path(target_prim_path).name
-    # resolve paths so asset references remain valid from the new location
-    resolve_paths(source_layer.identifier, target_layer.identifier)
+    # resolve all paths relative to layer path
+    omni.usd.resolve_paths(source_layer.identifier, target_layer.identifier)
     # save the stage
     target_layer.Save()
 
@@ -612,34 +583,17 @@ def export_prim_to_file(
 Decorators
 """
 
-# defined to help with type hinting: preserves the wrapped function's signature through decorators
-P = ParamSpec("P")
 
-
-# typing overloads for the two decorator forms: bare ``@apply_nested`` and ``@apply_nested(stop_on_success=...)``
-@overload
-def apply_nested(func: Callable[P, bool]) -> Callable[P, None]: ...
-
-
-@overload
-def apply_nested(*, stop_on_success: bool = ...) -> Callable[[Callable[P, bool]], Callable[P, None]]: ...
-
-
-def apply_nested(func: Callable[..., bool] | None = None, *, stop_on_success: bool = True) -> Callable:
+def apply_nested(func: Callable) -> Callable:
     """Decorator to apply a function to all prims under a specified prim-path.
 
     The function iterates over the provided prim path and all its children to apply input function
     to all prims under the specified prim path.
 
-    If the function succeeds to apply to a prim and :paramref:`stop_on_success` is True (the default),
-    it will not look at the children of that prim. This is based on the physics behavior that most
-    nested schemas are not allowed. For example, it is not possible to have nested articulations.
-
-    However, some schemas may legitimately nest. For instance, rigid bodies nest when an articulation
-    is authored with child link prims under their parent link prim (as done by the URDF importer
-    shipped with Isaac Sim 6.0 and later). Functions that write such schemas should be decorated with
-    ``@apply_nested(stop_on_success=False)`` so that the traversal continues into the children of a
-    prim even after the function succeeded on it.
+    If the function succeeds to apply to a prim, it will not look at the children of that prim.
+    This is based on the physics behavior that nested schemas are not allowed. For example, a parent prim
+    and its child prim cannot both have a rigid-body schema applied on them, or it is not possible to
+    have nested articulations.
 
     While traversing the prims under the specified prim path, the function will throw a warning if it
     does not succeed to apply the function to any prim. This is because the user may have intended to
@@ -649,74 +603,62 @@ def apply_nested(func: Callable[..., bool] | None = None, *, stop_on_success: bo
         func: The function to apply to all prims under a specified prim-path. The function
             must take the prim-path and other arguments. It should return a boolean indicating whether
             the function succeeded or not.
-        stop_on_success: Whether to skip the children of a prim once the function succeeds on it.
-            Defaults to True, which is correct for schemas that cannot nest. Set to False for schemas
-            that may nest (e.g. rigid bodies inside an articulation) so every matching descendant is
-            visited.
 
     Returns:
-        The wrapped function that applies the function to all prims under a specified prim-path and
-        returns None. When called without :paramref:`func`, returns a decorator producing such a
-        wrapped function.
+        The wrapped function that applies the function to all prims under a specified prim-path.
 
     Raises:
         ValueError: If the prim-path does not exist on the stage.
     """
 
-    def decorator(func: Callable[..., bool]) -> Callable[..., None]:
-        @functools.wraps(func)
-        def wrapper(prim_path: str | Sdf.Path, *args, **kwargs) -> None:
-            # map args and kwargs to function signature so we can get the stage
-            # note: we do this to check if stage is given in arg or kwarg
-            sig = inspect.signature(func)
-            bound_args = sig.bind(prim_path, *args, **kwargs)
-            # get current stage
-            stage = bound_args.arguments.get("stage")
-            if stage is None:
-                stage = get_current_stage()
+    @functools.wraps(func)
+    def wrapper(prim_path: str | Sdf.Path, *args, **kwargs):
+        # map args and kwargs to function signature so we can get the stage
+        # note: we do this to check if stage is given in arg or kwarg
+        sig = inspect.signature(func)
+        bound_args = sig.bind(prim_path, *args, **kwargs)
+        # get current stage
+        stage = bound_args.arguments.get("stage")
+        if stage is None:
+            stage = get_current_stage()
 
-            # get USD prim
-            prim: Usd.Prim = stage.GetPrimAtPath(prim_path)
-            # check if prim is valid
-            if not prim.IsValid():
-                raise ValueError(f"Prim at path '{prim_path}' is not valid.")
-            # add iterable to check if property was applied on any of the prims
-            count_success = 0
-            instanced_prim_paths = []
-            # iterate over all prims under prim-path
-            all_prims = [prim]
-            while len(all_prims) > 0:
-                # get current prim
-                child_prim = all_prims.pop(0)
-                child_prim_path = child_prim.GetPath().pathString  # type: ignore
-                # check if prim is a prototype
-                if child_prim.IsInstance():
-                    instanced_prim_paths.append(child_prim_path)
-                    continue
-                # set properties
-                success = func(child_prim_path, *args, **kwargs)
-                if success:
-                    count_success += 1
-                # on success, skip children only for schemas that cannot nest; otherwise keep
-                # descending so nested occurrences (e.g. rigid bodies under a parent link) are visited
-                if not success or not stop_on_success:
-                    all_prims += child_prim.GetChildren()
-            # check if we were successful in applying the function to any prim
-            if count_success == 0:
-                logger.warning(
-                    f"Could not perform '{func.__name__}' on any prims under: '{prim_path}'."
-                    " This might be because of the following reasons:"
-                    "\n\t(1) The desired attribute does not exist on any of the prims."
-                    "\n\t(2) The desired attribute exists on an instanced prim."
-                    f"\n\t\tDiscovered list of instanced prim paths: {instanced_prim_paths}"
-                )
+        # get USD prim
+        prim: Usd.Prim = stage.GetPrimAtPath(prim_path)
+        # check if prim is valid
+        if not prim.IsValid():
+            raise ValueError(f"Prim at path '{prim_path}' is not valid.")
+        # add iterable to check if property was applied on any of the prims
+        count_success = 0
+        instanced_prim_paths = []
+        # iterate over all prims under prim-path
+        all_prims = [prim]
+        while len(all_prims) > 0:
+            # get current prim
+            child_prim = all_prims.pop(0)
+            child_prim_path = child_prim.GetPath().pathString  # type: ignore
+            # check if prim is a prototype
+            if child_prim.IsInstance():
+                instanced_prim_paths.append(child_prim_path)
+                continue
+            # set properties
+            success = func(child_prim_path, *args, **kwargs)
+            # if successful, do not look at children
+            # this is based on the physics behavior that nested schemas are not allowed
+            if not success:
+                all_prims += child_prim.GetChildren()
+            else:
+                count_success += 1
+        # check if we were successful in applying the function to any prim
+        if count_success == 0:
+            logger.warning(
+                f"Could not perform '{func.__name__}' on any prims under: '{prim_path}'."
+                " This might be because of the following reasons:"
+                "\n\t(1) The desired attribute does not exist on any of the prims."
+                "\n\t(2) The desired attribute exists on an instanced prim."
+                f"\n\t\tDiscovered list of instanced prim paths: {instanced_prim_paths}"
+            )
 
-        return wrapper
-
-    # support both ``@apply_nested`` and ``@apply_nested(stop_on_success=...)`` usages
-    if func is None:
-        return decorator
-    return decorator(func)
+    return wrapper
 
 
 def clone(func: Callable) -> Callable:
@@ -741,8 +683,6 @@ def clone(func: Callable) -> Callable:
 
     @functools.wraps(func)
     def wrapper(prim_path: str | Sdf.Path, cfg: SpawnerCfg, *args, **kwargs):
-        from pxr import Sdf  # noqa: PLC0415
-
         # get stage handle
         stage = get_current_stage()
 
@@ -753,10 +693,7 @@ def clone(func: Callable) -> Callable:
             raise ValueError(f"Prim path '{prim_path}' is not global. It must start with '/'.")
         # resolve: {SPAWN_NS}/AssetName
         # note: this assumes that the spawn namespace already exists in the stage
-        # split on separators only: a segment wildcard is written as a character class whose
-        # text contains a '/' that is not a separator.
-        *root_segments, asset_path = split_path_expr(prim_path)
-        root_path = "/".join(root_segments)
+        root_path, asset_path = prim_path.rsplit("/", 1)
         # check if input is a regex expression
         # note: a valid prim path can only contain alphanumeric characters, underscores, and forward slashes
         is_regex_expression = re.match(r"^[a-zA-Z0-9/_]+$", root_path) is None
@@ -772,50 +709,53 @@ def clone(func: Callable) -> Callable:
         else:
             source_prim_paths = [root_path]
 
-        # Build a prototype prim path to spawn once, then copy to ALL matching parents.
-        #
-        # Octi: Leaf note wild card and root not wild card should be treated differently:
-        #   (A) ".*" in root_path  e.g. /World/Origin_0.*/CameraSensor
-        #       source_prim_paths holds ALL matching parent prims already in the stage.
-        #       We spawn the child once at source_prim_paths[0] as the prototype, then
-        #       Sdf.CopySpec it to every remaining parent so every parent ends up with
-        #       the child prim.
-        #
-        #   (B) ".*" in asset_path only  e.g. /World/template/Object/proto_asset_.*
-        #       No matching prims exist yet; source_prim_paths == [root_path] (one entry).
-        #       Replacing ".*" → "0" in asset_path gives the intended name proto_asset_0.
-        #       No copy step runs because there is only one parent.
-        #
-        prim_spawn_path = f"{source_prim_paths[0]}/{asset_path.replace('.*', '0')}"
+        # resolve prim paths for spawning and cloning
+        prim_paths = [f"{source_prim_path}/{asset_path}" for source_prim_path in source_prim_paths]
         # spawn single instance
-        prim = func(prim_spawn_path, cfg, *args, **kwargs)
+        prim = func(prim_paths[0], cfg, *args, **kwargs)
+        # set the prim visibility
         if hasattr(cfg, "visible"):
-            set_prim_visibility(prim, cfg.visible)
-        # set the semantic annotations; labels do not allow spaces
+            imageable = UsdGeom.Imageable(prim)
+            if cfg.visible:
+                imageable.MakeVisible()
+            else:
+                imageable.MakeInvisible()
+        # set the semantic annotations
         if hasattr(cfg, "semantic_tags") and cfg.semantic_tags is not None:
+            # note: taken from replicator scripts.utils.utils.py
             for semantic_type, semantic_value in cfg.semantic_tags:
+                # deal with spaces by replacing them with underscores
+                semantic_type_sanitized = semantic_type.replace(" ", "_")
+                semantic_value_sanitized = semantic_value.replace(" ", "_")
+                # add labels to the prim
                 add_labels(
-                    prim,
-                    labels=[semantic_value.replace(" ", "_")],
-                    instance_name=semantic_type.replace(" ", "_"),
-                    overwrite=False,
+                    prim, labels=[semantic_value_sanitized], instance_name=semantic_type_sanitized, overwrite=False
                 )
         # activate rigid body contact sensors (lazy import to avoid circular import with schemas)
-        if hasattr(cfg, "activate_contact_sensors") and cfg.activate_contact_sensors:
+        if hasattr(cfg, "activate_contact_sensors") and cfg.activate_contact_sensors:  # type: ignore
             from ..schemas import schemas as _schemas
 
-            _schemas.activate_contact_sensors(prim_spawn_path)
+            _schemas.activate_contact_sensors(prim_paths[0])
         # clone asset using cloner API
-        if len(source_prim_paths) > 1:
-            # the leaf may carry an index slot as a segment wildcard; normalizing to glob
-            # collapses its spellings to the single '*' that the index replaces.
-            sanitized_asset = path_expr_to_glob(asset_path).replace("*", "0")
-            rl = stage.GetRootLayer()
-            with Sdf.ChangeBlock():
-                for src_parent in source_prim_paths[1:]:
-                    dest_path = f"{src_parent}/{sanitized_asset}"
-                    Sdf.CreatePrimInLayer(rl, dest_path)
-                    Sdf.CopySpec(rl, Sdf.Path(prim_spawn_path), rl, Sdf.Path(dest_path))
+        if len(prim_paths) > 1:
+            cloner = Cloner(stage=stage)
+            # check version of Isaac Sim to determine whether clone_in_fabric is valid
+            if get_isaac_sim_version().major < 5:
+                # clone the prim
+                cloner.clone(
+                    prim_paths[0], prim_paths[1:], replicate_physics=False, copy_from_source=cfg.copy_from_source
+                )
+            else:
+                # clone the prim
+                clone_in_fabric = kwargs.get("clone_in_fabric", False)
+                replicate_physics = kwargs.get("replicate_physics", False)
+                cloner.clone(
+                    prim_paths[0],
+                    prim_paths[1:],
+                    replicate_physics=replicate_physics,
+                    copy_from_source=cfg.copy_from_source,
+                    clone_in_fabric=clone_in_fabric,
+                )
         # return the source prim
         return prim
 
@@ -836,11 +776,13 @@ def bind_visual_material(
 ):
     """Bind a visual material to a prim.
 
-    The binding is authored using the standard OpenUSD :class:`UsdShade.MaterialBindingAPI`.
+    This function is a wrapper around the USD command `BindMaterialCommand`_.
 
     .. note::
         The function is decorated with :meth:`apply_nested` to allow applying the function to a prim path
         and all its descendants.
+
+    .. _BindMaterialCommand: https://docs.omniverse.nvidia.com/kit/docs/omni.usd/latest/omni.usd.commands/omni.usd.commands.BindMaterialCommand.html
 
     Args:
         prim_path: The prim path where to apply the material.
@@ -853,25 +795,33 @@ def bind_visual_material(
     Raises:
         ValueError: If the provided prim paths do not exist on stage.
     """
-    from pxr import UsdShade  # noqa: PLC0415
-
+    # get stage handle
     if stage is None:
         stage = get_current_stage()
 
-    prim = stage.GetPrimAtPath(prim_path)
-    if not prim.IsValid():
-        raise ValueError(f"Target prim '{prim_path}' does not exist.")
-    material_prim = stage.GetPrimAtPath(material_path)
-    if not material_prim.IsValid():
+    # check if prim and material exists
+    if not stage.GetPrimAtPath(prim_path).IsValid():
+        raise ValueError(f"Target prim '{material_path}' does not exist.")
+    if not stage.GetPrimAtPath(material_path).IsValid():
         raise ValueError(f"Visual material '{material_path}' does not exist.")
 
-    binding_api = UsdShade.MaterialBindingAPI.Apply(prim)
-    material = UsdShade.Material(material_prim)
+    # resolve token for weaker than descendants
+    # bind material command expects a string token
     if stronger_than_descendants:
-        binding_strength = UsdShade.Tokens.strongerThanDescendants
+        binding_strength = "strongerThanDescendants"
     else:
-        binding_strength = UsdShade.Tokens.weakerThanDescendants
-    return binding_api.Bind(material, bindingStrength=binding_strength)
+        binding_strength = "weakerThanDescendants"
+    # obtain material binding API
+    # note: we prefer using the command here as it is more robust than the USD API
+    success, _ = omni.kit.commands.execute(
+        "BindMaterialCommand",
+        prim_path=prim_path,
+        material_path=material_path,
+        strength=binding_strength,
+        stage=stage,
+    )
+    # return success
+    return success
 
 
 @apply_nested
@@ -883,8 +833,8 @@ def bind_physics_material(
 ):
     """Bind a physics material to a prim.
 
-    `Physics material`_ can be applied only to a prim with physics-enabled on them. This includes collision APIs,
-    deformable APIs, and particle systems. In case the prim does not have
+    `Physics material`_ can be applied only to a prim with physics-enabled on them. This includes having
+    collision APIs, or deformable body APIs, or being a particle system. In case the prim does not have
     any of these APIs, the function will not apply the material and return False.
 
     .. note::
@@ -904,8 +854,7 @@ def bind_physics_material(
     Raises:
         ValueError: If the provided prim paths do not exist on stage.
     """
-    from pxr import UsdPhysics, UsdShade  # noqa: PLC0415
-
+    # get stage handle
     if stage is None:
         stage = get_current_stage()
 
@@ -914,20 +863,17 @@ def bind_physics_material(
         raise ValueError(f"Target prim '{material_path}' does not exist.")
     if not stage.GetPrimAtPath(material_path).IsValid():
         raise ValueError(f"Physics material '{material_path}' does not exist.")
+    # get USD prim
     prim = stage.GetPrimAtPath(prim_path)
-
-    # only physics-enabled prims can carry a physics material
-    is_physics_prim = (
-        "PhysxSceneAPI" in prim.GetAppliedSchemas()
-        or prim.HasAPI(UsdPhysics.CollisionAPI)
-        or has_deformable_body_api(prim)
-        or has_deformable_curve_api(prim)
-        or prim.GetTypeName() == "PhysxParticleSystem"
-    )
-    if not is_physics_prim:
+    # check if prim has collision applied on it
+    has_physics_scene_api = prim.HasAPI(PhysxSchema.PhysxSceneAPI)
+    has_collider = prim.HasAPI(UsdPhysics.CollisionAPI)
+    has_deformable_body = prim.HasAPI(PhysxSchema.PhysxDeformableBodyAPI)
+    has_particle_system = prim.IsA(PhysxSchema.PhysxParticleSystem)
+    if not (has_physics_scene_api or has_collider or has_deformable_body or has_particle_system):
         logger.debug(
             f"Cannot apply physics material '{material_path}' on prim '{prim_path}'. It is neither a"
-            " PhysX scene, collider, deformable, or particle system."
+            " PhysX scene, collider, a deformable body, nor a particle system."
         )
         return False
 
@@ -936,12 +882,17 @@ def bind_physics_material(
         material_binding_api = UsdShade.MaterialBindingAPI(prim)
     else:
         material_binding_api = UsdShade.MaterialBindingAPI.Apply(prim)
+    # obtain the material prim
+
     material = UsdShade.Material(stage.GetPrimAtPath(material_path))
+    # resolve token for weaker than descendants
     if stronger_than_descendants:
         binding_strength = UsdShade.Tokens.strongerThanDescendants
     else:
         binding_strength = UsdShade.Tokens.weakerThanDescendants
+    # apply the material
     material_binding_api.Bind(material, bindingStrength=binding_strength, materialPurpose="physics")  # type: ignore
+    # return success
     return True
 
 
@@ -958,7 +909,9 @@ def add_usd_reference(
     This function adds a reference to an external USD file at the specified prim path on the provided stage.
     If the prim does not exist, it will be created with the specified type.
 
-    The file is localized in the stage's resolver context before any prim is authored.
+    The function also handles stage units verification to ensure compatibility. For instance,
+    if the current stage is in meters and the referenced USD file is in centimeters, the function will
+    convert the units to match. This is done using the :mod:`omni.metrics.assembler` functionality.
 
     Args:
         prim_path: The prim path where the reference will be attached.
@@ -971,22 +924,50 @@ def add_usd_reference(
 
     Raises:
         FileNotFoundError: When the input USD file is not found at the specified path.
-        RuntimeError: When retrieving the file or adding the USD reference fails.
     """
-    from pxr import Ar  # noqa: PLC0415
-
+    # get current stage
     stage = get_current_stage() if stage is None else stage
-    with Ar.ResolverContextBinder(stage.GetPathResolverContext()):
-        usd_path = retrieve_file_path(usd_path)
+    # get prim at path
     prim = stage.GetPrimAtPath(prim_path)
     if not prim.IsValid():
         prim = stage.DefinePrim(prim_path, prim_type)
 
-    if not prim.GetReferences().AddReference(usd_path):
-        raise RuntimeError(
-            f"Unable to add USD reference to the prim at path: {prim_path} from the USD file at path: {usd_path}"
+    def _add_reference_to_prim(prim: Usd.Prim) -> Usd.Prim:
+        """Helper function to add a reference to a prim."""
+        success_bool = prim.GetReferences().AddReference(usd_path)
+        if not success_bool:
+            raise RuntimeError(
+                f"Unable to add USD reference to the prim at path: {prim_path} from the USD file at path: {usd_path}"
+            )
+        return prim
+
+    # Compatibility with Isaac Sim 4.5 where omni.metrics is not available
+    if get_isaac_sim_version().major < 5:
+        return _add_reference_to_prim(prim)
+
+    # check if the USD file is valid and add reference to the prim
+    sdf_layer = Sdf.Layer.FindOrOpen(usd_path)
+    if not sdf_layer:
+        raise FileNotFoundError(f"Unable to open the usd file at path: {usd_path}")
+
+    # import metrics assembler interface
+    # note: this is only available in Isaac Sim 5.0 and above
+    from omni.metrics.assembler.core import get_metrics_assembler_interface
+
+    # obtain the stage ID
+    stage_id = get_current_stage_id()
+    # check if the layers are compatible (i.e. the same units)
+    ret_val = get_metrics_assembler_interface().check_layers(
+        stage.GetRootLayer().identifier, sdf_layer.identifier, stage_id
+    )
+    # log that metric assembler did not detect any issues
+    if ret_val["ret_val"]:
+        logger.info(
+            "Metric assembler detected no issues between the current stage and the referenced USD file at path:"
+            f" {usd_path}"
         )
-    return prim
+    # add reference to the prim
+    return _add_reference_to_prim(prim)
 
 
 def get_usd_references(prim_path: str, stage: Usd.Stage | None = None) -> list[str]:
@@ -1002,11 +983,18 @@ def get_usd_references(prim_path: str, stage: Usd.Stage | None = None) -> list[s
     Raises:
         ValueError: If the prim at the specified path is not valid.
     """
+    # get stage handle
     stage = get_current_stage() if stage is None else stage
+    # get prim at path
     prim = stage.GetPrimAtPath(prim_path)
     if not prim.IsValid():
         raise ValueError(f"Prim at path '{prim_path}' is not valid.")
-    return [str(ref.assetPath) for prim_spec in prim.GetPrimStack() for ref in prim_spec.referenceList.prependedItems]
+    # get USD references
+    references = []
+    for prim_spec in prim.GetPrimStack():
+        for ref in prim_spec.referenceList.prependedItems:
+            references.append(str(ref.assetPath))
+    return references
 
 
 def select_usd_variants(prim_path: str, variants: object | dict[str, str], stage: Usd.Stage | None = None):
@@ -1051,14 +1039,8 @@ def select_usd_variants(prim_path: str, variants: object | dict[str, str], stage
         variants: A dictionary or config class mapping variant set names to variant selections.
         stage: The USD stage. Defaults to None, in which case, the current stage is used.
 
-    A variant set the prim does not have is skipped with a warning, so one configuration can spawn
-    assets that expose different options. A set that exists but does not offer the requested variant
-    is an error: USD accepts the selection and composes the prim as if nothing were selected, so the
-    asset would silently spawn without the description the variant carries.
-
     Raises:
-        ValueError: If the prim at the specified path is not valid, or if a variant set on the prim
-            does not offer the requested variant.
+        ValueError: If the prim at the specified path is not valid.
 
     .. _USD Variants: https://graphics.pixar.com/usd/docs/USD-Glossary.html#USDGlossary-Variant
     """
@@ -1072,7 +1054,7 @@ def select_usd_variants(prim_path: str, variants: object | dict[str, str], stage
         raise ValueError(f"Prim at path '{prim_path}' is not valid.")
     # Convert to dict if we have a configclass object.
     if not isinstance(variants, dict):
-        variants = to_dict(variants)  # type: ignore
+        variants = variants.to_dict()  # type: ignore
 
     existing_variant_sets = prim.GetVariantSets()
     for variant_set_name, variant_selection in variants.items():  # type: ignore
@@ -1082,15 +1064,6 @@ def select_usd_variants(prim_path: str, variants: object | dict[str, str], stage
             continue
 
         variant_set = existing_variant_sets.GetVariantSet(variant_set_name)
-        # USD accepts a selection naming a variant the set does not offer, and the prim then
-        # composes as if nothing were selected, so reject it instead of spawning a silently
-        # incomplete asset.
-        available = variant_set.GetVariantNames()
-        if variant_selection not in available:
-            raise ValueError(
-                f"Variant set '{variant_set_name}' on prim '{prim_path}' does not offer variant"
-                f" '{variant_selection}'. Available variants: {available}."
-            )
         # Only set the variant selection if it is different from the current selection.
         if variant_set.GetVariantSelection() != variant_selection:
             variant_set.SetVariantSelection(variant_selection)
@@ -1139,12 +1112,18 @@ def _to_tuple(value: Any) -> tuple[float, ...]:
         (1.0, 2.0, 3.0)
 
     """
-    # plain sequences (possibly mixing numpy/torch scalars and floats) are normalized through a tensor
+    # Normalize to tensor if value is a plain sequence (list with mixed types, etc.)
+    # This handles cases like [np.float32(1.0), 2.0, torch.tensor(3.0)]
     if not hasattr(value, "tolist"):
         value = torch.tensor(value, device="cpu", dtype=torch.float)
-    # drop singleton dimensions, e.g. shape (1, 3) -> (3,)
+
+    # Remove leading singleton dimension if present (e.g., shape (1, 3) -> (3,))
+    # This is common when batched operations produce single-item batches
     if value.ndim != 1:
         value = value.squeeze()
+    # Validate that the result is one-dimensional
     if value.ndim != 1:
         raise ValueError(f"Input value is not one dimensional: {value.shape}")
+
+    # Convert to tuple - works for both numpy arrays and torch tensors
     return tuple(value.tolist())

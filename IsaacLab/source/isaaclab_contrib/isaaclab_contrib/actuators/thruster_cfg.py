@@ -4,12 +4,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 from dataclasses import MISSING
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from isaaclab.utils import configclass
 
-if TYPE_CHECKING:
-    from .thruster import Thruster
+from .thruster import Thruster
 
 
 @configclass
@@ -22,7 +21,7 @@ class ThrusterCfg:
     and must be provided by the user configuration.
     """
 
-    class_type: type["Thruster"] | str = "{DIR}.thruster:Thruster"
+    class_type: type[Thruster] = Thruster
     """Concrete Python class that consumes this config."""
 
     dt: float = MISSING
@@ -32,7 +31,7 @@ class ThrusterCfg:
     """Per-motor thrust clamp range [N]: values are clipped to this interval."""
 
     max_thrust_rate: float = 100000.0
-    """Per-motor rotor-speed slew-rate limit applied inside the first-order model [rps/s]."""
+    """Per-motor thrust slew-rate limit applied inside the first-order model [N/s]."""
 
     thrust_const_range: tuple[float, float] = MISSING
     """Range for thrust coefficient :math:`k_f` [N/(rps²)]."""
@@ -60,4 +59,4 @@ class ThrusterCfg:
     """Numerical integrator for the first-order model. Defaults to 'rk4'."""
 
     thruster_names_expr: list[str] = MISSING
-    """Regular expressions matching articulation body names for the thruster group."""
+    """Articulation's joint names that are part of the group."""

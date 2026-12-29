@@ -8,13 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import MISSING
-from typing import TYPE_CHECKING
 
-from ..utils import configclass
+import numpy as np
+import trimesh
 
-if TYPE_CHECKING:
-    import numpy as np
-    import trimesh
+from isaaclab.utils import configclass
 
 
 @configclass
@@ -85,16 +83,8 @@ class SubTerrainBaseCfg:
     size: tuple[float, float] = (10.0, 10.0)
     """The width (along x) and length (along y) of the terrain (in m). Defaults to (10.0, 10.0).
 
-    When used with a terrain generator, this parameter is overridden by
-    :attr:`isaaclab.terrains.TerrainGeneratorCfg.size`.
-    """
-
-    convert_to_heightfield: bool = False
-    """Whether the sub-terrain should be converted to a heightfield. Defaults to False.
-
-    Conversion only happens if this flag is set for ALL sub-terrains, and is currently only supported by
-    the Newton backend. It is lossy for mesh sub-terrains, which may contain vertical faces (e.g. stair
-    risers) that a heightfield cannot represent.
+    In case the :class:`~isaaclab.terrains.TerrainImporterCfg` is used, this parameter gets overridden by
+    :attr:`isaaclab.scene.TerrainImporterCfg.size` attribute.
     """
 
     flat_patch_sampling: dict[str, FlatPatchSamplingCfg] | None = None

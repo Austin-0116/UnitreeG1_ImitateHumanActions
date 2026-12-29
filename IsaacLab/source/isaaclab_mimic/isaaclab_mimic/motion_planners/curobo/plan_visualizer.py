@@ -10,7 +10,6 @@ using Rerun's visualization capabilities. It helps in debugging and validating c
 """
 
 import atexit
-import logging
 import os
 import signal
 import subprocess
@@ -28,13 +27,9 @@ try:
 except ImportError:
     raise ImportError("Rerun is not installed!")
 
-_RR_HAS_TRANSFORM_AXES = hasattr(rr, "TransformAxes3D")
-
 from curobo.types.state import JointState
 
 import isaaclab.utils.math as PoseUtils
-
-logger = logging.getLogger(__name__)
 
 # Import psutil for process management
 try:
@@ -43,7 +38,7 @@ try:
     PSUTIL_AVAILABLE = True
 except ImportError:
     PSUTIL_AVAILABLE = False
-    logger.warning("psutil not available. Process monitoring will be limited.")
+    print("Warning: psutil not available. Process monitoring will be limited.")
 
 if TYPE_CHECKING:  # For type hints only
     import trimesh
@@ -633,17 +628,15 @@ class PlanVisualizer:
 
             # Always update transform (objects may move between calls)
             # NOTE: World scene objects are already in correct world coordinates, no offset needed
-            if _RR_HAS_TRANSFORM_AXES:
-                # rerun >= 0.28: axis_length moved to TransformAxes3D
-                rr.log(rr_path, rr.Transform3D(translation=tform[:3, 3], mat3x3=tform[:3, :3]), static=False)
-                rr.log(rr_path, rr.TransformAxes3D(axis_length=0.25), static=False)
-            else:
-                # rerun <= 0.27: axis_length on Transform3D directly
-                rr.log(
-                    rr_path,
-                    rr.Transform3D(translation=tform[:3, 3], mat3x3=tform[:3, :3], axis_length=0.25),
-                    static=False,
-                )
+            rr.log(
+                rr_path,
+                rr.Transform3D(
+                    translation=tform[:3, 3],
+                    mat3x3=tform[:3, :3],
+                    axis_length=0.25,
+                ),
+                static=False,
+            )
 
             # Geometry: send only once per node to avoid duplicates
             if rr_path not in self._logged_geometry:

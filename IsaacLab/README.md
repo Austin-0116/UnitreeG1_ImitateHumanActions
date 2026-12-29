@@ -2,10 +2,10 @@
 
 ---
 
-# Isaac Lab 3.1.0
+# Isaac Lab
 
-[![IsaacSim](https://img.shields.io/badge/IsaacSim-6.2.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html)
-[![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://docs.python.org/3/whatsnew/3.12.html)
+[![IsaacSim](https://img.shields.io/badge/IsaacSim-5.1.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html)
+[![Python](https://img.shields.io/badge/python-3.11-blue.svg)](https://docs.python.org/3/whatsnew/3.11.html)
 [![Linux platform](https://img.shields.io/badge/platform-linux--64-orange.svg)](https://releases.ubuntu.com/22.04/)
 [![Windows platform](https://img.shields.io/badge/platform-windows--64-orange.svg)](https://www.microsoft.com/en-us/)
 [![pre-commit](https://img.shields.io/github/actions/workflow/status/isaac-sim/IsaacLab/pre-commit.yaml?logo=pre-commit&logoColor=white&label=pre-commit&color=brightgreen)](https://github.com/isaac-sim/IsaacLab/actions/workflows/pre-commit.yaml)
@@ -14,14 +14,10 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-yellow.svg)](https://opensource.org/license/apache-2-0)
 
 
-For workflows that use Isaac Sim, this branch targets Isaac Sim 6.2. For installation instructions, see the
-[Isaac Lab documentation](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html).
-
 **Isaac Lab** is a GPU-accelerated, open-source framework designed to unify and simplify robotics research workflows,
-such as reinforcement learning, imitation learning, and post-training. It is a multi-backend framework supporting
-physics and rendering through Newton, OVRTX, OVPhysX, and
-[NVIDIA Isaac Sim](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html). These backends provide fast and
-accurate physics and sensor simulation for sim-to-real transfer in robotics.
+such as reinforcement learning, imitation learning, and motion planning. Built on [NVIDIA Isaac Sim](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html),
+it combines fast and accurate physics and sensor simulation, making it an ideal choice for sim-to-real
+transfer in robotics.
 
 Isaac Lab provides developers with a range of essential features for accurate sensor simulation, such as RTX-based
 cameras, LIDAR, or contact sensors. The framework's GPU acceleration enables users to run complex simulations and
@@ -44,50 +40,35 @@ Isaac Lab offers a comprehensive set of tools and environments designed to facil
 
 ### Documentation
 
-Our [documentation page](https://isaac-sim.github.io/IsaacLab/main/) provides everything you need to get started, including
+Our [documentation page](https://isaac-sim.github.io/IsaacLab) provides everything you need to get started, including
 detailed tutorials and step-by-step guides. Follow these links to learn more about:
 
-- [Installation steps](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html)
-- [Reinforcement learning](https://isaac-sim.github.io/IsaacLab/main/source/concepts/reinforcement_learning.html)
-- [Getting started tutorial](https://isaac-sim.github.io/IsaacLab/main/source/setup/tutorial.html)
-- [How-to guides](https://isaac-sim.github.io/IsaacLab/main/source/how-to/index.html)
-- [Available environments](https://isaac-sim.github.io/IsaacLab/main/source/setup/environments.html)
+- [Installation steps](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html#local-installation)
+- [Reinforcement learning](https://isaac-sim.github.io/IsaacLab/main/source/overview/reinforcement-learning/rl_existing_scripts.html)
+- [Tutorials](https://isaac-sim.github.io/IsaacLab/main/source/tutorials/index.html)
+- [Available environments](https://isaac-sim.github.io/IsaacLab/main/source/overview/environments.html)
 
 
-## Isaac Sim Compatibility
+## Isaac Sim Version Dependency
 
-Isaac Lab supports multiple backends and does not require Isaac Sim for every workflow. Workflows that use Isaac Sim
-require a compatible version. Below, we outline recent Isaac Lab releases and GitHub branches and their corresponding
-Isaac Sim versions.
+Isaac Lab is built on top of Isaac Sim and requires specific versions of Isaac Sim that are compatible with each
+release of Isaac Lab. Below, we outline the recent Isaac Lab releases and GitHub branches and their corresponding
+dependency versions for Isaac Sim.
 
 | Isaac Lab Version             | Isaac Sim Version         |
 | ----------------------------- | ------------------------- |
-| `release/3.0.0` branch        | Isaac Sim 6.2             |
-| `main` branch                 | Isaac Sim 6.2             |
-| `v3.0.0-EA` tag               | Isaac Sim 6.1             |
-| `v3.0.0-beta2` tag            | Isaac Sim 6.0             |
+| `main` branch                 | Isaac Sim 4.5 / 5.0 / 5.1 |
 | `v2.3.X`                      | Isaac Sim 4.5 / 5.0 / 5.1 |
 | `v2.2.X`                      | Isaac Sim 4.5 / 5.0       |
 | `v2.1.X`                      | Isaac Sim 4.5             |
 | `v2.0.X`                      | Isaac Sim 4.5             |
+
 
 ## Contributing to Isaac Lab
 
 We wholeheartedly welcome contributions from the community to make this framework mature and useful for everyone.
 These may happen as bug reports, feature requests, or code contributions. For details, please check our
 [contribution guidelines](https://isaac-sim.github.io/IsaacLab/main/source/refs/contributing.html).
-
-## Community Projects
-
-This list includes only community projects based on Isaac Lab 3.0 or later.
-
-* [allegro-inhand-rolling](https://github.com/beyondlm/allegro-inhand-rolling): Allegro hand cylinder rolling with cached grasps and a pretrained policy.
-* [basic-locomotion-isaaclab](https://github.com/iit-DLSLab/basic-locomotion-isaaclab): Quadruped locomotion with sim-to-sim and sim-to-real transfer.
-* [IsaacSwim](https://github.com/danyichen/IsaacSwim): Underwater robotics: hydrodynamics, buoyancy, currents, thrusters and marine sensors for any articulation.
-* [robot_lab](https://github.com/fan-ziqi/robot_lab): Locomotion tasks for quadrupeds, wheeled-legged robots, and humanoids.
-
-See [Community Projects](docs/source/isaaclab/community_projects.rst)
-for how to add your project. Follow each project's documentation for its supported versions and setup.
 
 ## Show & Tell: Share Your Inspiration
 
@@ -135,11 +116,7 @@ The Isaac Lab framework is released under [BSD-3 License](LICENSE). The `isaacla
 corresponding standalone scripts are released under [Apache 2.0](LICENSE-mimic). The license files of its
 dependencies and assets are present in the [`docs/licenses`](docs/licenses) directory.
 
-Note that for some workflows that require [Isaac Sim](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html), it includes
-components under proprietary licensing terms. Kit-less Newton workflows do not require Isaac Sim.
-Assets not explicitly listed in the [`docs/licenses`](docs/licenses) directory also fall under the
-terms of the Isaac Sim License.
-Please see the [Isaac Sim license](docs/licenses/dependencies/isaacsim-license.txt) for details.
+Note that Isaac Lab requires Isaac Sim, which includes components under proprietary licensing terms. Please see the [Isaac Sim license](docs/licenses/dependencies/isaacsim-license.txt) for information on Isaac Sim licensing.
 
 Note that the `isaaclab_mimic` extension requires cuRobo, which has proprietary licensing terms that can be found in [`docs/licenses/dependencies/cuRobo-license.txt`](docs/licenses/dependencies/cuRobo-license.txt).
 

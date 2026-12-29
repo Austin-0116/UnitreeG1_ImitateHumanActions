@@ -64,7 +64,7 @@ class GridPatternCfg(PatternBaseCfg):
 
     For example, the grid pattern points with :math:`X = (0, 1, 2)` and :math:`Y = (3, 4)`:
 
-    * "xy" ordering: :math:`[(0, 3), (1, 3), (2, 3), (0, 4), (1, 4), (2, 4)]`
+    * "xy" ordering: :math:`[(0, 3), (1, 3), (2, 3), (1, 4), (2, 4), (2, 4)]`
     * "yx" ordering: :math:`[(0, 3), (0, 4), (1, 3), (1, 4), (2, 3), (2, 4)]`
     """
 
@@ -92,7 +92,7 @@ class PinholeCameraPatternCfg(PatternBaseCfg):
 
     Emulates sensor/film width on a camera.
 
-    .. note::
+    Note:
         The default value is the horizontal aperture of a 35 mm spherical projector.
     """
     vertical_aperture: float | None = None
@@ -194,7 +194,7 @@ class BpearlPatternCfg(PatternBaseCfg):
     # fmt: on
     """Vertical ray angles (in degrees). Defaults to a list of 32 angles.
 
-    .. note::
+    Note:
         We manually set the vertical ray angles to match the Bpearl sensor. The ray-angles
         are not evenly spaced.
     """

@@ -78,7 +78,6 @@ def env_loop(
     env_action_queue: asyncio.Queue,
     shared_datagen_info_pool: DataGenInfoPool,
     asyncio_event_loop: asyncio.AbstractEventLoop,
-    data_gen_tasks: asyncio.Future | None = None,
 ):
     """Main asyncio loop for the environment.
 
@@ -88,8 +87,6 @@ def env_loop(
         env_action_queue: The asyncio queue to handle actions to for executing actions.
         shared_datagen_info_pool: The shared datagen info pool that stores source demo info.
         asyncio_event_loop: The main asyncio event loop.
-        data_gen_tasks: The gathered async data generation future. When provided, the loop
-            will exit early if all tasks finish unexpectedly (e.g. due to an unhandled exception).
     """
     global num_success, num_failures, num_attempts
     env_id_tensor = torch.tensor([0], dtype=torch.int64, device=env.device)
@@ -100,20 +97,17 @@ def env_loop(
             # check if any environment needs to be reset while waiting for actions
             while env_action_queue.qsize() != env.num_envs:
                 asyncio_event_loop.run_until_complete(asyncio.sleep(0))
-                if data_gen_tasks is not None and data_gen_tasks.done():
-                    exc = data_gen_tasks.exception()
-                    if exc is not None:
-                        raise exc
-                    return
                 while not env_reset_queue.empty():
                     env_id_tensor[0] = env_reset_queue.get_nowait()
                     env.reset(env_ids=env_id_tensor)
                     env_reset_queue.task_done()
 
             actions = torch.zeros(env.action_space.shape)
-            get_tasks = [env_action_queue.get() for _ in range(env.num_envs)]
-            results = asyncio_event_loop.run_until_complete(asyncio.gather(*get_tasks))
-            for env_id, action in results:
+
+            # get actions from all the data generators
+            for i in range(env.num_envs):
+                # an async-blocking call to get an action from a data generator
+                env_id, action = asyncio_event_loop.run_until_complete(env_action_queue.get())
                 actions[env_id] = action
 
             # perform action on environment
@@ -142,24 +136,11 @@ def env_loop(
                     print(f"Reached {generation_num_trials} successes/attempts. Exiting.")
                     break
 
-                # with the success guarantee on, nothing else bounds the run: a task that rarely
-                # succeeds retries forever. max_num_failures is the opt-in bound on that. Without the
-                # guarantee the check above already stops on generation_num_trials attempts, so the
-                # cap has nothing to add and must not cut a fixed-attempt run short.
-                max_num_failures = env.cfg.datagen_config.max_num_failures
-                if generation_guarantee and max_num_failures is not None and num_failures >= max_num_failures:
-                    print(
-                        f"Reached {num_failures} failures (max_num_failures={max_num_failures}) after"
-                        f" {num_success}/{generation_num_trials} successes. Exiting."
-                    )
-                    break
-
             # check that simulation is stopped or not
             if env.sim.is_stopped():
                 break
 
-    # Do not close env here: async data generator tasks may still be running.
-    # Caller must close env after cancelling and awaiting those tasks.
+    env.close()
 
 
 def setup_env_config(
@@ -170,8 +151,6 @@ def setup_env_config(
     device: str,
     generation_num_trials: int | None = None,
     recorder_cfg: RecorderManagerBaseCfg | None = None,
-    dataset_compression: bool = True,
-    env_cfg: Any | None = None,
 ) -> tuple[Any, Any]:
     """Configure the environment for data generation.
 
@@ -182,10 +161,6 @@ def setup_env_config(
         num_envs: Number of environments to run
         device: Device to run on
         generation_num_trials: Optional override for number of trials
-        recorder_cfg: Recorder manager configuration. Overrides recorder configurations supplied by the environment.
-        dataset_compression: Whether to enable dataset compression
-        env_cfg: Environment configuration to configure in place, e.g. the one passed to
-            :func:`~isaaclab.app.launch_simulation`. Parsed from *env_name* when None.
 
     Returns:
         tuple containing:
@@ -195,8 +170,7 @@ def setup_env_config(
     Raises:
         NotImplementedError: If no success termination term found
     """
-    if env_cfg is None:
-        env_cfg = parse_env_cfg(env_name, device=device, num_envs=num_envs)
+    env_cfg = parse_env_cfg(env_name, device=device, num_envs=num_envs)
 
     if generation_num_trials is not None:
         env_cfg.datagen_config.generation_num_trials = generation_num_trials
@@ -217,12 +191,11 @@ def setup_env_config(
 
     # Setup recorders
     if recorder_cfg is None:
-        recorder_cfg = env_cfg.mimic_recorder_config
-    env_cfg.recorders = recorder_cfg if recorder_cfg is not None else ActionStateRecorderManagerCfg()
+        env_cfg.recorders = ActionStateRecorderManagerCfg()
+    else:
+        env_cfg.recorders = recorder_cfg
     env_cfg.recorders.dataset_export_dir_path = output_dir
     env_cfg.recorders.dataset_filename = output_file_name
-
-    env_cfg.recorders.dataset_compression = dataset_compression
 
     if env_cfg.datagen_config.generation_keep_failed:
         env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_FAILED_IN_SEPARATE_FILES
@@ -251,14 +224,13 @@ def setup_async_generation(
         motion_planners: Motion planner instances for all environments
 
     Returns:
-        Dictionary with the data generation asyncio tasks (``"tasks"``), the event loop (``"event_loop"``),
-        the reset and action queues (``"reset_queue"``, ``"action_queue"``) and the shared datagen info pool
-        (``"info_pool"``).
+        List of asyncio tasks for data generation
     """
     asyncio_event_loop = asyncio.get_event_loop()
     env_reset_queue = asyncio.Queue()
     env_action_queue = asyncio.Queue()
-    shared_datagen_info_pool = DataGenInfoPool(env, env.cfg, env.device)
+    shared_datagen_info_pool_lock = asyncio.Lock()
+    shared_datagen_info_pool = DataGenInfoPool(env, env.cfg, env.device, asyncio_lock=shared_datagen_info_pool_lock)
     shared_datagen_info_pool.load_from_dataset_file(input_file)
     print(f"Loaded {shared_datagen_info_pool.num_datagen_infos} to datagen info pool")
 

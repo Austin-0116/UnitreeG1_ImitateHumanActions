@@ -9,29 +9,27 @@ This script demonstrates how to create a rigid object and interact with it.
 .. code-block:: bash
 
     # Usage
-    uv run --extra ov python scripts/tutorials/01_assets/run_rigid_object.py
+    ./isaaclab.sh -p scripts/tutorials/01_assets/run_rigid_object.py
 
 """
 
-"""Parse the command-line arguments first."""
+"""Launch Isaac Sim Simulator first."""
 
 
 import argparse
-from types import SimpleNamespace
 
-from isaaclab_ov.physics import OvPhysxCfg
-
-from isaaclab.app import add_launcher_args, launch_simulation
-from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.utils import instantiate
+from isaaclab.app import AppLauncher
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Tutorial on spawning and interacting with a rigid object.")
-# append simulation launcher cli args
-add_launcher_args(parser)
-parser.set_defaults(visualizer=["newton_rtx"])
+# append AppLauncher cli args
+AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
 args_cli = parser.parse_args()
+
+# launch omniverse app
+app_launcher = AppLauncher(args_cli)
+simulation_app = app_launcher.app
 
 """Rest everything follows."""
 
@@ -39,7 +37,7 @@ import torch
 
 import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
-from isaaclab.assets import AssetBaseCfg, RigidObject, RigidObjectCfg
+from isaaclab.assets import RigidObject, RigidObjectCfg
 from isaaclab.sim import SimulationContext
 
 
@@ -64,9 +62,9 @@ def design_scene():
         spawn=sim_utils.ConeCfg(
             radius=0.1,
             height=0.2,
-            rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(),
-            mass_props=sim_utils.MassCfg(mass=1.0),
-            collision_props=sim_utils.UsdPhysicsCollisionCfg(),
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(),
+            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
+            collision_props=sim_utils.CollisionPropertiesCfg(),
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 1.0, 0.0), metallic=0.2),
         ),
         init_state=RigidObjectCfg.InitialStateCfg(),
@@ -89,23 +87,22 @@ def run_simulator(sim: sim_utils.SimulationContext, entities: dict[str, RigidObj
     sim_time = 0.0
     count = 0
     # Simulate physics
-    while sim.is_running():
+    while simulation_app.is_running():
         # reset
         if count % 250 == 0:
             # reset counters
             sim_time = 0.0
             count = 0
             # reset root state
-            root_pose = cone_object.data.default_root_pose.torch.clone()
+            root_state = cone_object.data.default_root_state.clone()
             # sample a random position on a cylinder around the origins
-            root_pose[:, :3] += origins
-            root_pose[:, :3] += math_utils.sample_cylinder(
+            root_state[:, :3] += origins
+            root_state[:, :3] += math_utils.sample_cylinder(
                 radius=0.1, h_range=(0.25, 0.5), size=cone_object.num_instances, device=cone_object.device
             )
             # write root state to simulation
-            cone_object.write_root_pose_to_sim_index(root_pose=root_pose)
-            root_vel = cone_object.data.default_root_vel.torch.clone()
-            cone_object.write_root_velocity_to_sim_index(root_velocity=root_vel)
+            cone_object.write_root_pose_to_sim(root_state[:, :7])
+            cone_object.write_root_velocity_to_sim(root_state[:, 7:])
             # reset buffers
             cone_object.reset()
             print("----------------------------------------")
@@ -121,36 +118,29 @@ def run_simulator(sim: sim_utils.SimulationContext, entities: dict[str, RigidObj
         cone_object.update(sim_dt)
         # print the root position
         if count % 50 == 0:
-            print(f"Root position (in world): {cone_object.data.root_pos_w.torch}")
+            print(f"Root position (in world): {cone_object.data.root_pos_w}")
 
 
 def main():
     """Main function."""
-    # Configure the simulation
-    sim_cfg = sim_utils.SimulationCfg(
-        physics=OvPhysxCfg(),
-        device=args_cli.device,
-    )
-    # Launch the simulator runtime that the configuration needs
-    scene_cfg = InteractiveSceneCfg(num_envs=1, env_spacing=0.0)
-    scene_cfg.world = AssetBaseCfg(prim_path="/World")
-    with launch_simulation(SimpleNamespace(sim=sim_cfg, scene=scene_cfg), args_cli):
-        # Initialize the simulation context
-        sim = SimulationContext(sim_cfg)
-        # Set main camera
-        sim.set_camera_view(eye=[1.5, 0.0, 1.0], target=[0.0, 0.0, 0.0])
-        # Design scene
-        scene_entities, scene_origins = design_scene()
-        scene_origins = torch.tensor(scene_origins, device=sim.device)
-        _scene = instantiate(scene_cfg)
-        # Play the simulator
-        sim.reset()
-        # Now we are ready!
-        print("[INFO]: Setup complete...")
-        # Run the simulator
-        run_simulator(sim, scene_entities, scene_origins)
+    # Load kit helper
+    sim_cfg = sim_utils.SimulationCfg(device=args_cli.device)
+    sim = SimulationContext(sim_cfg)
+    # Set main camera
+    sim.set_camera_view(eye=[1.5, 0.0, 1.0], target=[0.0, 0.0, 0.0])
+    # Design scene
+    scene_entities, scene_origins = design_scene()
+    scene_origins = torch.tensor(scene_origins, device=sim.device)
+    # Play the simulator
+    sim.reset()
+    # Now we are ready!
+    print("[INFO]: Setup complete...")
+    # Run the simulator
+    run_simulator(sim, scene_entities, scene_origins)
 
 
 if __name__ == "__main__":
     # run the main function
     main()
+    # close sim app
+    simulation_app.close()
